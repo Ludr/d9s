@@ -5,8 +5,8 @@ expression: "crate::ui::testing::render_to_string(&mut a, 120, 8)"
  d9s │ ctx: - │  │ ● connecting…                                                                                        
  containers  [3]                                                                                                        
 NAME                      PROJECT   IMAGE                     STATUS            PORTS             CPU%   MEM       AGE  
-migrate                             nginx:1.27                Exited (1) 5 min…                   -      -         3h   
-shop-web-1                shop      nginx:1.27                Up 2 hours (heal… 0.0.0.0:8080->80… 12.3   50.0MiB   2h   
-コンテナ🐳とても長い名前…           registry.example.com/ver… Up 3 hours                          -      -         3h   
+migrate                             nginx:1.27                Exited (1)                          -      -         3h   
+shop-web-1                shop      nginx:1.27                Up (healthy)      0.0.0.0:8080->80… 12.3   50.0MiB   2h   
+コンテナ🐳とても長い名前…           registry.example.com/ver… Up                                  -      -         3h   
                                                                                                                         
  <enter> details <l> logs <s> shell <r> restart <x> start/stop <p> pause <ctrl+d> delete <:> command </> filter <?> help

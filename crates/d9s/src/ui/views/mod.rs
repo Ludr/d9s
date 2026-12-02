@@ -1,12 +1,19 @@
+pub mod container_detail;
 pub mod containers;
 pub mod dialog;
 pub mod help;
+pub mod text;
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
 
-use crate::ui::app::{App, Dialog, DialogAction, Effect, Screen, ViewKind};
+use crate::ui::app::{
+    App, DetailKey, DetailResult, Dialog, DialogAction, Effect, LogTarget, Screen, ViewKind,
+    detail_key,
+};
 use crate::ui::table::ListSpec;
 
 /// The rows and columns of a list view (unfiltered).
@@ -30,6 +37,25 @@ pub fn list_spec(_app: &App, kind: &ViewKind) -> ListSpec {
 pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
     match app.screen().clone() {
         Screen::List(ViewKind::Containers { .. }) => containers::on_key(app, k),
+        Screen::ContainerDetail { id, raw } => match k.code {
+            KeyCode::Char('y') => {
+                if let Some(Screen::ContainerDetail { raw: r, .. }) = app.nav.last_mut() {
+                    *r = !raw;
+                }
+                app.text = Default::default();
+                Some(Effect::None)
+            }
+            KeyCode::Char('l') => {
+                app.push(Screen::Logs(LogTarget::Container(id)));
+                Some(Effect::None)
+            }
+            _ => None,
+        },
+        Screen::Detail { .. } if k.code == KeyCode::Char('y') => {
+            app.raw_detail = !app.raw_detail;
+            app.text = Default::default();
+            Some(Effect::None)
+        }
         _ => None,
     }
 }
@@ -50,8 +76,46 @@ pub fn after_list_render(
 }
 
 /// Non-list screens.
-pub fn render_screen(_app: &mut App, f: &mut Frame, area: Rect, _s: &Screen) {
-    f.render_widget(ratatui::widgets::Paragraph::new("…"), area);
+pub fn render_screen(app: &mut App, f: &mut Frame, area: Rect, s: &Screen) {
+    match text_lines(app, s) {
+        Some(lines) => {
+            let mut st = std::mem::take(&mut app.text);
+            text::render_text(f, area, lines, &mut st);
+            app.text = st;
+        }
+        None => f.render_widget(ratatui::widgets::Paragraph::new("…"), area),
+    }
+}
+
+/// The content of a text screen, or `None` for screens that are not text.
+pub fn text_lines(app: &App, s: &Screen) -> Option<Vec<Line<'static>>> {
+    let raw = matches!(s, Screen::ContainerDetail { raw: true, .. }) || app.raw_detail;
+    let key = detail_key(s)?;
+    let what = match key {
+        DetailKey::Container(_) => "container",
+        DetailKey::Image(_) => "image",
+        DetailKey::Volume(_) => "volume",
+        DetailKey::Network(_) => "network",
+    };
+    let dim = |t: String| {
+        vec![Line::from(Span::styled(
+            t,
+            Style::new().fg(Color::DarkGray),
+        ))]
+    };
+    Some(match app.details.get(&key) {
+        None | Some(DetailResult::Loading) => dim("loading…".into()),
+        Some(DetailResult::Gone) => vec![Line::from(Span::styled(
+            format!("{what} no longer exists"),
+            Style::new().fg(Color::Red).bold(),
+        ))],
+        Some(DetailResult::Failed(e)) => vec![Line::from(Span::styled(
+            e.clone(),
+            Style::new().fg(Color::Red),
+        ))],
+        Some(DetailResult::Loaded { raw: json, .. }) if raw => text::json_lines(json),
+        Some(DetailResult::Loaded { summary, .. }) => text::summary_lines(summary),
+    })
 }
 
 /// Turn a confirmed dialog into an effect.

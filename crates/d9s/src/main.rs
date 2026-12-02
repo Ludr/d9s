@@ -22,7 +22,7 @@ use crate::docker::api::BollardApi;
 use crate::docker::endpoint::{Endpoint, ResolveInput, resolve};
 use crate::docker::watcher::{WatcherConfig, run_watcher};
 use crate::store::StoreUpdate;
-use crate::ui::app::{App, AppMsg, Effect, ViewKind};
+use crate::ui::app::{App, AppMsg, Effect, Request, ViewKind};
 
 fn main() -> anyhow::Result<()> {
     let args = cli::Args::parse();
@@ -98,6 +98,19 @@ fn start_session(
     })
 }
 
+fn handle_request(r: Request, session: Option<&Session>, ch: &Channels) {
+    let Some(s) = session else { return };
+    match r {
+        Request::Inspect(key) => {
+            let (d, tx) = (s.docker.clone(), ch.msg_tx.clone());
+            tokio::spawn(async move {
+                let res = docker::inspect::load(&d, &key).await;
+                let _ = tx.send(AppMsg::Detail(key, res));
+            });
+        }
+    }
+}
+
 async fn run(
     term: &mut ui::terminal::Term,
     args: &cli::Args,
@@ -131,6 +144,9 @@ async fn run(
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
+        for r in app.take_requests() {
+            handle_request(r, session.as_ref(), &ch);
+        }
         if app.dirty {
             term.draw(|f| app.render(f))?;
             app.dirty = false;

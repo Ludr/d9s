@@ -16,6 +16,7 @@ use crate::ui::command::{Command, completions, parse_command};
 use crate::ui::keys;
 use crate::ui::table::{ListRow, filter_rows, render_table};
 pub use crate::ui::views::dialog::{Dialog, DialogAction, DialogOutcome};
+use crate::ui::views::text::{self, TextState};
 use crate::ui::views::{self, help};
 
 const STATUS_TTL: Duration = Duration::from_secs(5);
@@ -98,12 +99,62 @@ pub struct EngineInfo {
     pub version: Option<String>,
 }
 
+/// What a detail screen shows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DetailKey {
+    Container(String),
+    Image(String),
+    Volume(String),
+    Network(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DetailResult {
+    Loading,
+    Loaded {
+        summary: crate::ui::views::container_detail::Summary,
+        raw: String,
+    },
+    Gone,
+    Failed(String),
+}
+
+/// Work the UI wants done; drained by the main loop after each event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    Inspect(DetailKey),
+}
+
+pub fn detail_key(s: &Screen) -> Option<DetailKey> {
+    match s {
+        Screen::ContainerDetail { id, .. } => Some(DetailKey::Container(id.clone())),
+        Screen::Detail {
+            kind: Kind::Container,
+            id,
+        } => Some(DetailKey::Container(id.clone())),
+        Screen::Detail {
+            kind: Kind::Image,
+            id,
+        } => Some(DetailKey::Image(id.clone())),
+        Screen::Detail {
+            kind: Kind::Volume,
+            id,
+        } => Some(DetailKey::Volume(id.clone())),
+        Screen::Detail {
+            kind: Kind::Network,
+            id,
+        } => Some(DetailKey::Network(id.clone())),
+        _ => None,
+    }
+}
+
 /// Messages from background tasks other than store updates.
 #[derive(Debug)]
 pub enum AppMsg {
     Status { text: String, error: bool },
     EngineVersion(String),
     Action(crate::docker::actions::ActionResult),
+    Detail(DetailKey, DetailResult),
 }
 
 pub fn unix_now() -> i64 {
@@ -125,6 +176,12 @@ pub struct App {
     pub dirty: bool,
     /// Unix time used for ages; refreshed every tick.
     pub now: i64,
+    pub details: HashMap<DetailKey, DetailResult>,
+    pub requests: Vec<Request>,
+    /// Scroll/search state of the current text screen (reset on navigation).
+    pub text: TextState,
+    /// Raw JSON toggle for image/volume/network details.
+    pub raw_detail: bool,
 }
 
 impl App {
@@ -142,6 +199,10 @@ impl App {
             engine: EngineInfo::default(),
             dirty: true,
             now: unix_now(),
+            details: HashMap::new(),
+            requests: Vec::new(),
+            text: TextState::default(),
+            raw_detail: false,
         }
     }
 
@@ -150,15 +211,32 @@ impl App {
     }
 
     pub fn push(&mut self, s: Screen) {
+        if let Some(k) = detail_key(&s) {
+            self.details.insert(k.clone(), DetailResult::Loading);
+            self.requests.push(Request::Inspect(k));
+        }
         self.nav.push(s);
+        self.text = TextState::default();
         self.dirty = true;
     }
 
     pub fn pop(&mut self) {
         if self.nav.len() > 1 {
+            if let Some(k) = detail_key(self.screen())
+                && !self.nav[..self.nav.len() - 1]
+                    .iter()
+                    .any(|s| detail_key(s).as_ref() == Some(&k))
+            {
+                self.details.remove(&k);
+            }
             self.nav.pop();
+            self.text = TextState::default();
             self.dirty = true;
         }
+    }
+
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.requests)
     }
 
     /// Replace the whole stack with one list view (`:` commands, context switch).
@@ -205,6 +283,21 @@ impl App {
     }
 
     pub fn on_update(&mut self, u: StoreUpdate) {
+        match &u {
+            StoreUpdate::UpsertContainer(row) => {
+                let k = DetailKey::Container(row.id.clone());
+                if matches!(self.details.get(&k), Some(DetailResult::Loaded { .. })) {
+                    self.requests.push(Request::Inspect(k));
+                }
+            }
+            StoreUpdate::RemoveContainer(id) => {
+                let k = DetailKey::Container(id.clone());
+                if self.details.contains_key(&k) {
+                    self.details.insert(k, DetailResult::Gone);
+                }
+            }
+            _ => {}
+        }
         self.store.apply(u);
         self.dirty = true;
     }
@@ -217,6 +310,12 @@ impl App {
             }
             AppMsg::Action(crate::docker::actions::ActionResult::Failed(m)) => {
                 self.set_status(m, true)
+            }
+            AppMsg::Detail(k, r) => {
+                if let Some(slot) = self.details.get_mut(&k) {
+                    *slot = r;
+                    self.dirty = true;
+                }
             }
             AppMsg::EngineVersion(v) => {
                 self.engine.version = Some(v);
@@ -296,7 +395,7 @@ impl App {
 
     fn key_filter(&mut self, mut buf: String, k: KeyEvent) -> Effect {
         let Some(v) = self.current_view().cloned() else {
-            return Effect::None;
+            return self.key_search(buf, k);
         };
         match k.code {
             KeyCode::Esc => {
@@ -314,6 +413,75 @@ impl App {
         self.selected.insert(v, 0);
         self.mode = Mode::Filter(buf);
         Effect::None
+    }
+
+    fn key_search(&mut self, mut buf: String, k: KeyEvent) -> Effect {
+        match k.code {
+            KeyCode::Esc => {
+                self.text.search.clear();
+                return Effect::None;
+            }
+            KeyCode::Enter => {
+                self.text.search = buf;
+                self.jump_to_match(true, false);
+                return Effect::None;
+            }
+            KeyCode::Backspace => {
+                buf.pop();
+            }
+            KeyCode::Char(c) => buf.push(c),
+            _ => {}
+        }
+        self.text.search = buf.clone();
+        self.mode = Mode::Filter(buf);
+        Effect::None
+    }
+
+    /// Scroll the current text screen to the next/previous search match.
+    fn jump_to_match(&mut self, forward: bool, skip_current: bool) {
+        let screen = self.screen().clone();
+        let Some(lines) = views::text_lines(self, &screen) else {
+            return;
+        };
+        let plain: Vec<String> = lines.iter().map(text::plain).collect();
+        let cur = self.text.scroll.min(plain.len().saturating_sub(1));
+        let from = match (skip_current, forward) {
+            (false, _) => cur,
+            (true, true) => cur + 1,
+            (true, false) => cur + plain.len().saturating_sub(1),
+        };
+        match text::find(
+            &plain,
+            from % plain.len().max(1),
+            &self.text.search,
+            forward,
+        ) {
+            Some(i) => self.text.scroll = i,
+            None if !self.text.search.is_empty() => {
+                self.set_status(format!("not found: {}", self.text.search), true)
+            }
+            None => {}
+        }
+    }
+
+    /// Scrolling and search keys on text screens. Returns true if handled.
+    fn key_text(&mut self, k: KeyEvent) -> bool {
+        let st = &mut self.text;
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                st.scroll = st.scroll.min(usize::MAX - 1).saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => st.scroll = st.scroll.saturating_add(1),
+            KeyCode::PageUp => st.scroll = st.scroll.saturating_sub(20),
+            KeyCode::PageDown => st.scroll = st.scroll.saturating_add(20),
+            KeyCode::Home | KeyCode::Char('g') => st.scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => st.scroll = usize::MAX,
+            KeyCode::Char('/') => self.mode = Mode::Filter(self.text.search.clone()),
+            KeyCode::Char('n') => self.jump_to_match(true, true),
+            KeyCode::Char('N') => self.jump_to_match(false, true),
+            _ => return false,
+        }
+        true
     }
 
     fn key_normal(&mut self, k: KeyEvent) -> Effect {
@@ -353,7 +521,13 @@ impl App {
                 return Effect::None;
             }
         }
-        views::on_key(self, k).unwrap_or(Effect::None)
+        if let Some(e) = views::on_key(self, k) {
+            return e;
+        }
+        if self.current_view().is_none() && self.screen() != &Screen::Help {
+            self.key_text(k);
+        }
+        Effect::None
     }
 
     /// Up/down/j/k/g/G/page keys on a list. Returns true if handled.

@@ -30,7 +30,7 @@ pub fn spec(app: &App, project: Option<&ProjectKey>) -> ListSpec {
                     c.name.clone(),
                     c.labels.get(L_PROJECT).cloned().unwrap_or_default(),
                     c.image.clone(),
-                    c.status.clone(),
+                    short_status(&c.status),
                     c.ports.join(", "),
                     stats
                         .map(|s| format!("{:.1}", s.cpu_percent))
@@ -103,6 +103,26 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
         KeyCode::Char('p') => Effect::Dispatch(Action::PauseToggle(id)),
         _ => return None,
     })
+}
+
+/// Docker's status text without its relative time ("Up 2 hours (healthy)" → "Up (healthy)"),
+/// which would go stale between refreshes; the AGE column carries the time.
+pub fn short_status(status: &str) -> String {
+    let word = status.split_whitespace().next().unwrap_or("");
+    let code = status
+        .strip_prefix(word)
+        .map(str::trim_start)
+        .filter(|r| r.starts_with('(') && word != "Up")
+        .and_then(|r| r.find(')').map(|i| &r[..=i]));
+    let suffix = status
+        .rfind(" (")
+        .filter(|_| word == "Up")
+        .map(|i| &status[i..])
+        .unwrap_or("");
+    match code {
+        Some(c) => format!("{word} {c}"),
+        None => format!("{word}{suffix}"),
+    }
 }
 
 pub fn humanize_age(secs: i64) -> String {
@@ -260,6 +280,19 @@ mod tests {
         assert_eq!(humanize_age(3600), "1h");
         assert_eq!(humanize_age(5 * 86400 + 10), "5d");
         assert_eq!(humanize_age(-5), "0s");
+    }
+
+    #[test]
+    fn status_drops_relative_time() {
+        assert_eq!(short_status("Up 2 hours (healthy)"), "Up (healthy)");
+        assert_eq!(short_status("Up Less than a second"), "Up");
+        assert_eq!(short_status("Up 3 minutes (Paused)"), "Up (Paused)");
+        assert_eq!(short_status("Exited (1) 5 minutes ago"), "Exited (1)");
+        assert_eq!(short_status("Created"), "Created");
+        assert_eq!(
+            short_status("Restarting (1) 2 seconds ago"),
+            "Restarting (1)"
+        );
     }
 
     #[test]

@@ -1,0 +1,266 @@
+{
+ "Id": "94966a2c3c3cf0521cd5ab634ba03c6909f4d3b77ea660db91303e232a14f87d",
+ "Created": "2026-12-02T13:12:09.792265241Z",
+ "Path": "sleep",
+ "Args": [
+  "600"
+ ],
+ "State": {
+  "Status": "running",
+  "Running": true,
+  "Paused": false,
+  "Restarting": false,
+  "OOMKilled": false,
+  "Dead": false,
+  "Pid": 1013198,
+  "ExitCode": 0,
+  "Error": "",
+  "StartedAt": "2026-12-02T13:12:09.814770879Z",
+  "FinishedAt": "0001-01-01T00:00:00Z",
+  "Health": {
+   "Status": "healthy",
+   "FailingStreak": 0,
+   "Log": [
+    {
+     "Start": "2026-12-02T14:12:11.90204+01:00",
+     "End": "2026-12-02T14:12:11.933012685+01:00",
+     "ExitCode": 0,
+     "Output": ""
+    },
+    {
+     "Start": "2026-12-02T14:12:13.934244453+01:00",
+     "End": "2026-12-02T14:12:13.973699143+01:00",
+     "ExitCode": 0,
+     "Output": ""
+    }
+   ]
+  }
+ },
+ "Image": "sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
+ "ResolvConfPath": "/var/lib/docker/containers/94966a2c3c3cf0521cd5ab634ba03c6909f4d3b77ea660db91303e232a14f87d/resolv.conf",
+ "HostnamePath": "/var/lib/docker/containers/94966a2c3c3cf0521cd5ab634ba03c6909f4d3b77ea660db91303e232a14f87d/hostname",
+ "HostsPath": "/var/lib/docker/containers/94966a2c3c3cf0521cd5ab634ba03c6909f4d3b77ea660db91303e232a14f87d/hosts",
+ "LogPath": "/var/lib/docker/containers/94966a2c3c3cf0521cd5ab634ba03c6909f4d3b77ea660db91303e232a14f87d/94966a2c3c3cf0521cd5ab634ba03c6909f4d3b77ea660db91303e232a14f87d-json.log",
+ "Name": "/d9s-fx-web",
+ "RestartCount": 0,
+ "Driver": "overlayfs",
+ "Platform": "linux",
+ "MountLabel": "",
+ "ProcessLabel": "",
+ "AppArmorProfile": "docker-default",
+ "ExecIDs": null,
+ "HostConfig": {
+  "Binds": [
+   "d9s-fx-data:/data"
+  ],
+  "ContainerIDFile": "",
+  "LogConfig": {
+   "Type": "json-file",
+   "Config": {}
+  },
+  "NetworkMode": "bridge",
+  "PortBindings": {
+   "80/tcp": [
+    {
+     "HostIp": "",
+     "HostPort": "18080"
+    }
+   ]
+  },
+  "RestartPolicy": {
+   "Name": "unless-stopped",
+   "MaximumRetryCount": 0
+  },
+  "AutoRemove": false,
+  "VolumeDriver": "",
+  "VolumesFrom": null,
+  "ConsoleSize": [
+   0,
+   0
+  ],
+  "CapAdd": null,
+  "CapDrop": null,
+  "CgroupnsMode": "private",
+  "Dns": null,
+  "DnsOptions": [],
+  "DnsSearch": [],
+  "ExtraHosts": null,
+  "GroupAdd": null,
+  "IpcMode": "private",
+  "Cgroup": "",
+  "Links": null,
+  "OomScoreAdj": 0,
+  "PidMode": "",
+  "Privileged": false,
+  "PublishAllPorts": false,
+  "ReadonlyRootfs": false,
+  "SecurityOpt": null,
+  "UTSMode": "",
+  "UsernsMode": "",
+  "ShmSize": 67108864,
+  "Runtime": "runc",
+  "Isolation": "",
+  "CpuShares": 0,
+  "Memory": 0,
+  "NanoCpus": 0,
+  "CgroupParent": "",
+  "BlkioWeight": 0,
+  "BlkioWeightDevice": [],
+  "BlkioDeviceReadBps": [],
+  "BlkioDeviceWriteBps": [],
+  "BlkioDeviceReadIOps": [],
+  "BlkioDeviceWriteIOps": [],
+  "CpuPeriod": 0,
+  "CpuQuota": 0,
+  "CpuRealtimePeriod": 0,
+  "CpuRealtimeRuntime": 0,
+  "CpusetCpus": "",
+  "CpusetMems": "",
+  "Devices": [],
+  "DeviceCgroupRules": null,
+  "DeviceRequests": null,
+  "MemoryReservation": 0,
+  "MemorySwap": 0,
+  "MemorySwappiness": null,
+  "OomKillDisable": null,
+  "PidsLimit": null,
+  "Ulimits": [],
+  "CpuCount": 0,
+  "CpuPercent": 0,
+  "IOMaximumIOps": 0,
+  "IOMaximumBandwidth": 0,
+  "MaskedPaths": [
+   "/proc/acpi",
+   "/proc/asound",
+   "/proc/interrupts",
+   "/proc/kcore",
+   "/proc/keys",
+   "/proc/latency_stats",
+   "/proc/sched_debug",
+   "/proc/scsi",
+   "/proc/timer_list",
+   "/proc/timer_stats",
+   "/sys/devices/virtual/powercap",
+   "/sys/firmware"
+  ],
+  "ReadonlyPaths": [
+   "/proc/bus",
+   "/proc/fs",
+   "/proc/irq",
+   "/proc/sys",
+   "/proc/sysrq-trigger"
+  ]
+ },
+ "Storage": {
+  "RootFS": {
+   "Snapshot": {
+    "Name": "overlayfs"
+   }
+  }
+ },
+ "Mounts": [
+  {
+   "Type": "volume",
+   "Name": "d9s-fx-data",
+   "Source": "/var/lib/docker/volumes/d9s-fx-data/_data",
+   "Destination": "/data",
+   "Driver": "local",
+   "Mode": "z",
+   "RW": true,
+   "Propagation": ""
+  }
+ ],
+ "Config": {
+  "Hostname": "94966a2c3c3c",
+  "Domainname": "",
+  "User": "",
+  "AttachStdin": false,
+  "AttachStdout": false,
+  "AttachStderr": false,
+  "ExposedPorts": {
+   "80/tcp": {}
+  },
+  "Tty": false,
+  "OpenStdin": false,
+  "StdinOnce": false,
+  "Env": [
+   "FOO=bar",
+   "PASSWORD=hunter2",
+   "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  ],
+  "Cmd": [
+   "sleep",
+   "600"
+  ],
+  "Healthcheck": {
+   "Test": [
+    "CMD-SHELL",
+    "true"
+   ],
+   "Interval": 2000000000
+  },
+  "Image": "alpine",
+  "Volumes": null,
+  "WorkingDir": "/",
+  "Entrypoint": null,
+  "Labels": {
+   "com.docker.compose.project": "shop",
+   "com.docker.compose.service": "web",
+   "org.example.team": "core"
+  }
+ },
+ "NetworkSettings": {
+  "SandboxID": "4e1fb82a304e8d6f2209bb6e9fcdb14ce81b520808cbc47c225b3e5ebcea8520",
+  "SandboxKey": "/var/run/docker/netns/4e1fb82a304e",
+  "Ports": {
+   "80/tcp": [
+    {
+     "HostIp": "0.0.0.0",
+     "HostPort": "18080"
+    },
+    {
+     "HostIp": "::",
+     "HostPort": "18080"
+    }
+   ]
+  },
+  "Networks": {
+   "bridge": {
+    "IPAMConfig": null,
+    "Links": null,
+    "Aliases": null,
+    "DriverOpts": null,
+    "GwPriority": 0,
+    "NetworkID": "ddfaf30d0aca2a9686734ef70eb84c9d498ea974670da6366b28d332d21eb925",
+    "EndpointID": "c3aa8e37c65b3f467fcb716095c09b1ca7d96d6316ae41287f2d592dff0920ee",
+    "Gateway": "172.17.0.1",
+    "IPAddress": "172.17.0.2",
+    "MacAddress": "6a:48:fb:e0:1a:70",
+    "IPPrefixLen": 16,
+    "IPv6Gateway": "",
+    "GlobalIPv6Address": "",
+    "GlobalIPv6PrefixLen": 0,
+    "DNSNames": null
+   }
+  }
+ },
+ "ImageManifestDescriptor": {
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "digest": "sha256:1829893486be257df5049ab3b7fc95afbd0fc09d89803cbc580bda1ba5386b29",
+  "size": 1025,
+  "annotations": {
+   "com.docker.official-images.bashbrew.arch": "arm64v8",
+   "org.opencontainers.image.base.name": "scratch",
+   "org.opencontainers.image.created": "2026-11-05T18:00:09Z",
+   "org.opencontainers.image.revision": "0c9af76133a2dd9a31dedf3600e423087b29a879",
+   "org.opencontainers.image.source": "https://github.com/alpinelinux/docker-alpine.git#0c9af76133a2dd9a31dedf3600e423087b29a879:aarch64",
+   "org.opencontainers.image.url": "https://hub.docker.com/_/alpine",
+   "org.opencontainers.image.version": "3.24.4"
+  },
+  "platform": {
+   "architecture": "arm64",
+   "os": "linux",
+   "variant": "v8"
+  }
+ }
+}
