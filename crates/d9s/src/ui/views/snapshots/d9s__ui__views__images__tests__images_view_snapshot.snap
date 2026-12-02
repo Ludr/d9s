@@ -1,0 +1,12 @@
+---
+source: crates/d9s/src/ui/views/images.rs
+expression: "crate::ui::testing::render_to_string(&mut a, 110, 8)"
+---
+ d9s │ ctx: - │  │ ● connecting…                                                                              
+ images  [4]                                                                                                  
+REPOSITORY                                             TAG                ID           SIZE     CREATED IN USE
+nginx                                                  1.27               aaaaaaaaaaaa 1.5MB    3d      yes   
+nginx                                                  latest             aaaaaaaaaaaa 1.5MB    3d      yes   
+registry.example.com:5000/team/app                     v2                 cccccccccccc 15.3kB   3d      no    
+<none>                                                 <none>             bbbbbbbbbbbb 2GB      3d      no    
+ <enter> details <P> pull <ctrl+d> delete <:> command </> filter <?> help <esc/q> back <ctrl+c> quit

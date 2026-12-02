@@ -143,6 +143,9 @@ fn handle_request(
     let Some(s) = session else { return };
     match r {
         Request::SaveRemembered(..) => unreachable!("handled above"),
+        Request::Pull { output, image } => {
+            docker::actions::spawn_pull(image, &s.endpoint, output, ch.msg_tx.clone())
+        }
         Request::Compose {
             output,
             op,

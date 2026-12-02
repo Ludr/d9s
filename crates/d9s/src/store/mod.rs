@@ -8,6 +8,10 @@ pub struct ContainerRow {
     pub id: String,
     pub name: String,
     pub image: String,
+    /// `sha256:…` id of the image, for the images view's IN USE.
+    pub image_id: String,
+    /// Names of named volumes mounted, for the volumes view's IN USE.
+    pub volumes: Vec<String>,
     pub state: String,
     pub status: String,
     pub health: Option<String>,
@@ -80,6 +84,7 @@ pub struct StatsSample {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // short-lived channel messages; boxing buys nothing
 pub enum StoreUpdate {
     ReplaceContainers(Vec<ContainerRow>),
     UpsertContainer(ContainerRow),

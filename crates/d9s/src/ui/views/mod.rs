@@ -3,9 +3,12 @@ pub mod container_detail;
 pub mod containers;
 pub mod dialog;
 pub mod help;
+pub mod images;
 pub mod logs;
+pub mod networks;
 pub mod output;
 pub mod text;
+pub mod volumes;
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -24,9 +27,9 @@ pub fn list_spec(_app: &App, kind: &ViewKind) -> ListSpec {
     let (headers, widths): (Vec<&'static str>, Vec<Constraint>) = match kind {
         ViewKind::Containers { project } => return containers::spec(_app, project.as_ref()),
         ViewKind::Compose => return compose::spec(_app),
-        ViewKind::Images => (vec!["REPOSITORY"], vec![Constraint::Fill(1)]),
-        ViewKind::Volumes => (vec!["NAME"], vec![Constraint::Fill(1)]),
-        ViewKind::Networks => (vec!["NAME"], vec![Constraint::Fill(1)]),
+        ViewKind::Images => return images::spec(_app),
+        ViewKind::Volumes => return volumes::spec(_app),
+        ViewKind::Networks => return networks::spec(_app),
         ViewKind::Contexts => (vec!["NAME"], vec![Constraint::Fill(1)]),
     };
     ListSpec {
@@ -41,6 +44,9 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
     match app.screen().clone() {
         Screen::List(ViewKind::Containers { .. }) => containers::on_key(app, k),
         Screen::List(ViewKind::Compose) => compose::on_key(app, k),
+        Screen::List(ViewKind::Images) => images::on_key(app, k),
+        Screen::List(ViewKind::Volumes) => volumes::on_key(app, k),
+        Screen::List(ViewKind::Networks) => networks::on_key(app, k),
         Screen::ContainerDetail { id, raw } => match k.code {
             KeyCode::Char('y') => {
                 if let Some(Screen::ContainerDetail { raw: r, .. }) = app.nav.last_mut() {
@@ -151,6 +157,12 @@ pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
             app.run_compose(crate::docker::actions::ComposeOp::Down(opts), *p);
             None
         }
+        DialogAction::RemoveImage { reference } => Some(Effect::Dispatch(
+            crate::docker::actions::Action::RemoveImage { reference, force },
+        )),
+        DialogAction::RemoveVolume { name } => Some(Effect::Dispatch(
+            crate::docker::actions::Action::RemoveVolume { name, force },
+        )),
         DialogAction::ForgetProject(key) => {
             app.forget_project(&key);
             None

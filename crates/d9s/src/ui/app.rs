@@ -152,6 +152,11 @@ pub enum Request {
         project: Project,
     },
     SaveRemembered(Remembered, PathBuf),
+    /// `docker pull <image>`, streaming into `outputs[output]`.
+    Pull {
+        output: usize,
+        image: String,
+    },
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -370,19 +375,26 @@ impl App {
 
     /// Start a Compose CLI command and show its output.
     pub fn run_compose(&mut self, op: ComposeOp, project: Project) {
-        let output = self.outputs.len();
-        self.outputs.push(OutputPanel::new(format!(
-            "compose {} {}",
-            op.verb(),
-            project.key.name
-        )));
+        let output = self.open_output(format!("compose {} {}", op.verb(), project.key.name));
         self.requests.push(Request::Compose {
             output,
             op,
             project,
         });
+    }
+
+    /// Re-pull an image with the docker CLI and show its output.
+    pub fn run_pull(&mut self, image: String) {
+        let output = self.open_output(format!("pull {image}"));
+        self.requests.push(Request::Pull { output, image });
+    }
+
+    fn open_output(&mut self, title: String) -> usize {
+        let output = self.outputs.len();
+        self.outputs.push(OutputPanel::new(title));
         self.push(Screen::Output(output));
         self.text.follow = true;
+        output
     }
 
     pub fn forget_project(&mut self, key: &ProjectKey) {

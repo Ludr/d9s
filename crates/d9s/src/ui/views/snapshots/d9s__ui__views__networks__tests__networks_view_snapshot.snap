@@ -1,0 +1,12 @@
+---
+source: crates/d9s/src/ui/views/networks.rs
+expression: "crate::ui::testing::render_to_string(&mut a, 90, 8)"
+---
+ d9s │ ctx: - │  │ ● connecting…                                                          
+ networks  [3]                                                                            
+NAME                                     DRIVER   SUBNET              GATEWAY             
+bridge                                   bridge   172.17.0.0/16       172.17.0.1          
+host                                     host                                             
+shop_default                             bridge   172.20.0.0/16       172.20.0.1          
+                                                                                          
+ <enter> details <ctrl+d> delete <:> command </> filter <?> help <esc/q> back <ctrl+c> qui

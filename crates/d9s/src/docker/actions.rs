@@ -34,6 +34,19 @@ pub enum Action {
         name: String,
         ids: Vec<String>,
     },
+    /// `reference` is a `repo:tag` (untags) or an image id.
+    RemoveImage {
+        reference: String,
+        force: bool,
+    },
+    RemoveVolume {
+        name: String,
+        force: bool,
+    },
+    RemoveNetwork {
+        id: String,
+        name: String,
+    },
 }
 
 /// Compose CLI commands run from the Compose view.
@@ -64,6 +77,75 @@ pub fn compose_target(p: &Project, ep: &Endpoint) -> Target {
         Some(c) => t.docker_context(c),
         None => t.docker_host(&ep.host),
     }
+}
+
+/// `docker pull <image>` against the endpoint: `DOCKER_CONTEXT` if it came from a context,
+/// else `DOCKER_HOST`; the other variable is removed so the user's shell env can't override.
+pub fn pull_command(image: &str, ep: &Endpoint) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new("docker");
+    c.args(["pull", image]);
+    match &ep.context {
+        Some(ctx) => {
+            c.env("DOCKER_CONTEXT", ctx).env_remove("DOCKER_HOST");
+        }
+        None => {
+            c.env("DOCKER_HOST", &ep.host).env_remove("DOCKER_CONTEXT");
+        }
+    }
+    c.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    c
+}
+
+/// Run `docker pull`, streaming stdout and stderr lines into `outputs[output]`.
+pub fn spawn_pull(image: String, ep: &Endpoint, output: usize, tx: UnboundedSender<AppMsg>) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut cmd = pull_command(&image, ep);
+    tokio::spawn(async move {
+        let _ = tx.send(AppMsg::Output(output, format!("$ docker pull {image}")));
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = if e.kind() == std::io::ErrorKind::NotFound {
+                    "docker CLI not found on PATH".to_string()
+                } else {
+                    format!("docker pull: {e}")
+                };
+                let _ = tx.send(AppMsg::Status {
+                    text: msg.clone(),
+                    error: true,
+                });
+                let _ = tx.send(AppMsg::OutputDone(output, Err(msg)));
+                return;
+            }
+        };
+        let mut out = BufReader::new(child.stdout.take().expect("piped")).lines();
+        let mut err = BufReader::new(child.stderr.take().expect("piped")).lines();
+        let (mut out_open, mut err_open) = (true, true);
+        while out_open || err_open {
+            tokio::select! {
+                l = out.next_line(), if out_open => match l {
+                    Ok(Some(l)) => { let _ = tx.send(AppMsg::Output(output, l)); }
+                    _ => out_open = false,
+                },
+                l = err.next_line(), if err_open => match l {
+                    Ok(Some(l)) => { let _ = tx.send(AppMsg::Output(output, l)); }
+                    _ => err_open = false,
+                },
+            }
+        }
+        let r = match child.wait().await {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => Err(s
+                .code()
+                .map(|c| format!("exit code {c}"))
+                .unwrap_or_else(|| "killed".into())),
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = tx.send(AppMsg::OutputDone(output, r));
+    });
 }
 
 /// Run a Compose command, streaming its lines as `AppMsg::Output(output, _)`.
@@ -144,6 +226,9 @@ fn describe(a: &Action) -> String {
         Action::PauseToggle(id) => format!("pause/unpause {}", short(id)),
         Action::RemoveContainer { id, .. } => format!("delete {}", short(id)),
         Action::ProjectRestart { name, .. } => format!("restart {name}"),
+        Action::RemoveImage { reference, .. } => format!("delete image {reference}"),
+        Action::RemoveVolume { name, .. } => format!("delete volume {name}"),
+        Action::RemoveNetwork { name, .. } => format!("delete network {name}"),
         Action::ProjectStart { name, .. } => format!("start {name}"),
         Action::ProjectStop { name, .. } => format!("stop {name}"),
     }
@@ -210,6 +295,24 @@ async fn run(ctx: &ActionCtx, a: &Action) -> anyhow::Result<String> {
             let opts = RemoveContainerOptionsBuilder::new().force(*force).build();
             d.remove_container(id, Some(opts)).await?;
             format!("deleted {name}")
+        }
+        Action::RemoveImage { reference, force } => {
+            let opts = bollard::query_parameters::RemoveImageOptionsBuilder::new()
+                .force(*force)
+                .build();
+            d.remove_image(reference, Some(opts), None).await?;
+            format!("deleted image {reference}")
+        }
+        Action::RemoveVolume { name, force } => {
+            let opts = bollard::query_parameters::RemoveVolumeOptionsBuilder::new()
+                .force(*force)
+                .build();
+            d.remove_volume(name, Some(opts)).await?;
+            format!("deleted volume {name}")
+        }
+        Action::RemoveNetwork { id, name } => {
+            d.remove_network(id).await?;
+            format!("deleted network {name}")
         }
         Action::ProjectRestart { name, ids } => {
             each(ids, |id| async move {

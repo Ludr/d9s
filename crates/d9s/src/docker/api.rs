@@ -156,6 +156,14 @@ pub(crate) fn container_row(s: &ContainerSummary) -> ContainerRow {
         id: s.id.clone().unwrap_or_default(),
         name,
         image: s.image.clone().unwrap_or_default(),
+        image_id: s.image_id.clone().unwrap_or_default(),
+        volumes: s
+            .mounts
+            .iter()
+            .flatten()
+            .filter(|m| m.typ == Some(bollard::models::MountPointTypeEnum::VOLUME))
+            .filter_map(|m| m.name.clone())
+            .collect(),
         state: s.state.map(|st| st.to_string()).unwrap_or_default(),
         status: s.status.clone().unwrap_or_default(),
         health: s

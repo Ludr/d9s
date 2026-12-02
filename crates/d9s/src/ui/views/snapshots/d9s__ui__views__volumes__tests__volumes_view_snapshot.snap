@@ -1,0 +1,11 @@
+---
+source: crates/d9s/src/ui/views/volumes.rs
+expression: "crate::ui::testing::render_to_string(&mut a, 100, 7)"
+---
+ d9s │ ctx: - │  │ ● connecting…                                                                    
+ volumes  [2]                                                                                       
+NAME                              DRIVER   MOUNTPOINT                                         IN USE
+scratch                           local    /var/lib/docker/volumes/scratch/_data              no    
+shop_db                           local    /var/lib/docker/volumes/shop_db/_data              yes   
+                                                                                                    
+ <enter> details <ctrl+d> delete <:> command </> filter <?> help <esc/q> back <ctrl+c> quit
