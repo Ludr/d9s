@@ -5,6 +5,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::docker::actions::Action;
 
 /// What happens when a dialog is confirmed.
@@ -45,6 +47,8 @@ pub enum DialogOutcome {
 pub struct Dialog {
     pub title: String,
     pub body: Vec<String>,
+    /// The body is a list: centered as one left-aligned block instead of line by line.
+    pub body_is_list: bool,
     pub checkboxes: Vec<(String, bool)>,
     pub focused_yes: bool,
     /// Index into checkboxes, or `checkboxes.len()` for the buttons.
@@ -57,11 +61,17 @@ impl Dialog {
         Self {
             title: title.into(),
             body,
+            body_is_list: false,
             checkboxes: vec![],
             focused_yes: false,
             focus: 0,
             on_confirm,
         }
+    }
+
+    pub fn list_body(mut self) -> Self {
+        self.body_is_list = true;
+        self
     }
 
     pub fn with_checkbox(mut self, label: impl Into<String>) -> Self {
@@ -124,7 +134,19 @@ impl Dialog {
             .flex(Flex::Center)
             .areas(v);
         f.render_widget(Clear, r);
-        let mut lines: Vec<Line> = self.body.iter().map(|b| Line::from(b.as_str())).collect();
+        let block_w = self.body.iter().map(|b| b.width()).max().unwrap_or(0);
+        let mut lines: Vec<Line> = self
+            .body
+            .iter()
+            .map(|b| {
+                if self.body_is_list {
+                    // pad to the widest line so the block stays left-aligned when centered
+                    Line::from(format!("{b}{}", " ".repeat(block_w - b.width()))).centered()
+                } else {
+                    Line::from(b.as_str()).centered()
+                }
+            })
+            .collect();
         lines.push(Line::default());
         for (i, (label, on)) in self.checkboxes.iter().enumerate() {
             let s = format!("[{}] {label}", if *on { "x" } else { " " });
@@ -147,11 +169,14 @@ impl Dialog {
                 },
             )
         };
-        lines.push(Line::from(vec![
-            btn("Cancel", !self.focused_yes),
-            Span::raw("   "),
-            btn("OK", self.focused_yes),
-        ]));
+        lines.push(
+            Line::from(vec![
+                btn("Cancel", !self.focused_yes),
+                Span::raw("   "),
+                btn("OK", self.focused_yes),
+            ])
+            .centered(),
+        );
         let block = Block::default()
             .borders(Borders::ALL)
             .title(Line::from(format!(" {} ", self.title.trim())).centered())
@@ -217,6 +242,58 @@ mod tests {
         let left = ts - start;
         let right = end - (ts + title.len());
         assert!(left.abs_diff(right) <= 1, "centered: {top:?}");
+    }
+
+    /// Columns left and right of `needle` inside the box on the row containing it.
+    fn margins(lines: &[String], needle: &str) -> (usize, usize) {
+        let row = lines.iter().find(|l| l.contains(needle)).expect(needle);
+        let c: Vec<char> = row.chars().collect();
+        let start = c.iter().position(|&x| x == '│').unwrap();
+        let end = c.iter().rposition(|&x| x == '│').unwrap();
+        let n: Vec<char> = needle.chars().collect();
+        let at = c.windows(n.len()).position(|w| w == n).unwrap();
+        (at - start - 1, end - (at + n.len()))
+    }
+
+    #[test]
+    fn question_and_buttons_are_centered() {
+        let d = Dialog::confirm(
+            "Delete container",
+            vec!["Delete container traefik?".into()],
+            DialogAction::None,
+        )
+        .with_checkbox("force");
+        let lines = rendered(&d, 60, 14);
+        for needle in ["Delete container traefik?", "Cancel     OK"] {
+            let (l, r) = margins(&lines, needle);
+            assert!(
+                l.abs_diff(r) <= 1,
+                "{needle:?} centered: {l} vs {r}\n{}",
+                lines.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn list_body_stays_left_aligned() {
+        let d = Dialog::confirm(
+            "Prune",
+            vec!["stopped containers: 2".into(), "volumes: kept".into()],
+            DialogAction::None,
+        )
+        .list_body();
+        let lines = rendered(&d, 60, 12);
+        let char_col = |n: &str| {
+            let row = lines.iter().find(|l| l.contains(n)).unwrap();
+            row[..row.find(n).unwrap()].chars().count()
+        };
+        assert_eq!(
+            char_col("stopped containers"),
+            char_col("volumes: kept"),
+            "rows start in the same column"
+        );
+        let (l, r) = margins(&lines, "stopped containers: 2");
+        assert!(l.abs_diff(r) <= 1, "block centered: {l} vs {r}");
     }
 
     #[test]

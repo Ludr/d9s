@@ -144,6 +144,7 @@ fn options(d: &Dialog) -> PruneOptions {
 
 pub fn dialog(store: &Store, df: Option<DiskUsage>) -> Dialog {
     let mut d = Dialog::confirm("Prune", vec![], DialogAction::Prune(Box::new(df)))
+        .list_body()
         .with_checkbox("all unused images (-a)")
         .with_checkbox("unused volumes, including named");
     refresh(store, &mut d);
