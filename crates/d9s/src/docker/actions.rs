@@ -47,6 +47,82 @@ pub enum Action {
         id: String,
         name: String,
     },
+    Prune(PruneOptions),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PruneOptions {
+    /// Also unused tagged images (`-a`), not only dangling ones.
+    pub all_images: bool,
+    /// Prune unused volumes, including named ones.
+    pub volumes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PruneStep {
+    Containers,
+    Networks,
+    Images {
+        dangling_only: bool,
+    },
+    BuildCache,
+    /// `all=true`: named volumes too.
+    Volumes,
+}
+
+/// What `:prune` runs, in order (containers first so their images/volumes become unused).
+pub fn prune_plan(o: &PruneOptions) -> Vec<PruneStep> {
+    let mut v = vec![
+        PruneStep::Containers,
+        PruneStep::Networks,
+        PruneStep::Images {
+            dangling_only: !o.all_images,
+        },
+        PruneStep::BuildCache,
+    ];
+    if o.volumes {
+        v.push(PruneStep::Volumes);
+    }
+    v
+}
+
+async fn prune_step(d: &Docker, step: &PruneStep) -> Result<u64, bollard::errors::Error> {
+    use bollard::query_parameters::*;
+    use std::collections::HashMap;
+    let freed = |b: Option<i64>| b.unwrap_or(0).max(0) as u64;
+    Ok(match step {
+        PruneStep::Containers => freed(
+            d.prune_containers(None::<PruneContainersOptions>)
+                .await?
+                .space_reclaimed,
+        ),
+        PruneStep::Networks => {
+            d.prune_networks(None::<PruneNetworksOptions>).await?;
+            0
+        }
+        PruneStep::Images { dangling_only } => {
+            let v = if *dangling_only { "true" } else { "false" };
+            let f = HashMap::from([("dangling", vec![v])]);
+            freed(
+                d.prune_images(Some(PruneImagesOptionsBuilder::new().filters(&f).build()))
+                    .await?
+                    .space_reclaimed,
+            )
+        }
+        PruneStep::BuildCache => freed(
+            d.prune_build(None::<PruneBuildOptions>)
+                .await?
+                .space_reclaimed,
+        ),
+        PruneStep::Volumes => {
+            let f = HashMap::from([("all", vec!["true"])]);
+            freed(
+                d.prune_volumes(Some(PruneVolumesOptionsBuilder::new().filters(&f).build()))
+                    .await?
+                    .space_reclaimed,
+            )
+        }
+    })
 }
 
 /// Compose CLI commands run from the Compose view.
@@ -229,6 +305,7 @@ fn describe(a: &Action) -> String {
         Action::RemoveImage { reference, .. } => format!("delete image {reference}"),
         Action::RemoveVolume { name, .. } => format!("delete volume {name}"),
         Action::RemoveNetwork { name, .. } => format!("delete network {name}"),
+        Action::Prune(_) => "prune".to_string(),
         Action::ProjectStart { name, .. } => format!("start {name}"),
         Action::ProjectStop { name, .. } => format!("stop {name}"),
     }
@@ -309,6 +386,18 @@ async fn run(ctx: &ActionCtx, a: &Action) -> anyhow::Result<String> {
                 .build();
             d.remove_volume(name, Some(opts)).await?;
             format!("deleted volume {name}")
+        }
+        Action::Prune(o) => {
+            let mut total = 0;
+            for step in prune_plan(o) {
+                total += prune_step(d, &step)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{step:?}: {e}"))?;
+            }
+            format!(
+                "pruned — freed {}",
+                crate::ui::views::images::human_size(total as i64)
+            )
         }
         Action::RemoveNetwork { id, name } => {
             d.remove_network(id).await?;

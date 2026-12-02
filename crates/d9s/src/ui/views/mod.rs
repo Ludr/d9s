@@ -8,6 +8,7 @@ pub mod images;
 pub mod logs;
 pub mod networks;
 pub mod output;
+pub mod prune;
 pub mod text;
 pub mod volumes;
 
@@ -146,6 +147,9 @@ pub fn text_lines(app: &App, s: &Screen) -> Option<Vec<Line<'static>>> {
 pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
     let force = d.checked(0);
     let (volumes, rmi) = (d.checked(0), d.checked(1));
+    if let DialogAction::Prune(_) = &d.on_confirm {
+        return Some(Effect::Dispatch(prune::confirm(&d)));
+    }
     match d.on_confirm {
         DialogAction::ComposeDown(p) => {
             let opts = d9s_compose::DownOptions {
@@ -167,6 +171,7 @@ pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
         DialogAction::RemoveVolume { name } => Some(Effect::Dispatch(
             crate::docker::actions::Action::RemoveVolume { name, force },
         )),
+        DialogAction::Prune(_) => unreachable!("handled above"),
         DialogAction::ForgetProject(key) => {
             app.forget_project(&key);
             None
@@ -181,6 +186,7 @@ pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
 
 /// `:prune` (implemented with the prune dialog).
 pub fn open_prune(app: &mut App) -> Effect {
-    app.set_status("prune is not available yet", true);
+    app.set_status("measuring disk usage…", false);
+    app.requests.push(crate::ui::app::Request::LoadDiskUsage);
     Effect::None
 }

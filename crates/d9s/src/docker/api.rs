@@ -164,6 +164,12 @@ pub(crate) fn container_row(s: &ContainerSummary) -> ContainerRow {
             .filter(|m| m.typ == Some(bollard::models::MountPointTypeEnum::VOLUME))
             .filter_map(|m| m.name.clone())
             .collect(),
+        networks: s
+            .network_settings
+            .as_ref()
+            .and_then(|n| n.networks.as_ref())
+            .map(|n| n.keys().cloned().collect())
+            .unwrap_or_default(),
         state: s.state.map(|st| st.to_string()).unwrap_or_default(),
         status: s.status.clone().unwrap_or_default(),
         health: s

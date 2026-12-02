@@ -159,6 +159,8 @@ pub enum Request {
     },
     /// Re-read the Docker contexts (each time the contexts view opens).
     ListContexts,
+    /// Fetch `/system/df` for the prune preview.
+    LoadDiskUsage,
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -206,6 +208,8 @@ pub enum AppMsg {
     Output(usize, String),
     OutputDone(usize, Result<(), String>),
     Contexts(Result<Vec<crate::docker::endpoint::ContextInfo>, String>),
+    /// Disk usage for `:prune` (`None`: sizes unavailable).
+    DiskUsage(Option<crate::docker::df::DiskUsage>),
 }
 
 pub fn unix_now() -> i64 {
@@ -576,6 +580,12 @@ impl App {
                     Err(e) => ComposeAvail::Unavailable(e),
                 };
             }
+            AppMsg::DiskUsage(df) => {
+                if self.mode == Mode::Normal {
+                    self.status = None;
+                    self.mode = Mode::Dialog(views::prune::dialog(&self.store, df));
+                }
+            }
             AppMsg::Contexts(Ok(c)) => {
                 self.contexts = c;
                 self.dirty = true;
@@ -633,6 +643,7 @@ impl App {
             Mode::Filter(buf) => self.key_filter(buf, k),
             Mode::Dialog(mut d) => match d.handle_key(k) {
                 DialogOutcome::Pending => {
+                    views::prune::refresh(&self.store, &mut d);
                     self.mode = Mode::Dialog(d);
                     Effect::None
                 }

@@ -12,6 +12,8 @@ pub struct ContainerRow {
     pub image_id: String,
     /// Names of named volumes mounted, for the volumes view's IN USE.
     pub volumes: Vec<String>,
+    /// Names of the networks it is attached to.
+    pub networks: Vec<String>,
     pub state: String,
     pub status: String,
     pub health: Option<String>,

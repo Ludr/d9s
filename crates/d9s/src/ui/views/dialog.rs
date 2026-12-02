@@ -27,6 +27,8 @@ pub enum DialogAction {
     RemoveVolume {
         name: String,
     },
+    /// Checkbox 0: all unused images, 1: volumes. Holds the disk usage for the preview.
+    Prune(Box<Option<crate::docker::df::DiskUsage>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

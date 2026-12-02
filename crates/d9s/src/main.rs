@@ -162,6 +162,12 @@ fn handle_request(
         Request::SaveRemembered(..) | Request::ListContexts => {
             unreachable!("handled by the caller")
         }
+        Request::LoadDiskUsage => {
+            let (ep, tx) = (s.endpoint.clone(), ch.msg_tx.clone());
+            tokio::spawn(async move {
+                let _ = tx.send(AppMsg::DiskUsage(docker::df::fetch(&ep).await));
+            });
+        }
         Request::Pull { output, image } => {
             docker::actions::spawn_pull(image, &s.endpoint, output, ch.msg_tx.clone())
         }
