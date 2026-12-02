@@ -30,6 +30,28 @@ The script installs to `~/.local/bin` and verifies the SHA-256 checksum. You can
 `D9S_VERSION=v0.1.2` to pin a version and `D9S_INSTALL_DIR=/usr/local/bin` to choose the
 location. On other systems it prints the `cargo install` command instead.
 
+## Uninstall
+
+Remove the binary the way you installed it:
+
+```sh
+cargo uninstall d9s               # installed with cargo install
+rm ~/.local/bin/d9s               # installed with install.sh (or $D9S_INSTALL_DIR/d9s)
+```
+
+d9s never changes your Docker configuration, so nothing else needs undoing. To also remove its
+own files:
+
+```sh
+rm -rf ~/.config/d9s              # config.toml ($XDG_CONFIG_HOME/d9s if set)
+rm -rf ~/.local/state/d9s         # remembered Compose projects ($XDG_STATE_HOME/d9s if set)
+rm -rf ~/Library/Application\ Support/d9s   # logs on macOS
+rm -rf ~/.local/share/d9s         # logs on Linux ($XDG_DATA_HOME/d9s if set)
+```
+
+On Windows, delete `%USERPROFILE%\.config\d9s`, `%USERPROFILE%\.local\state\d9s` and
+`%LOCALAPPDATA%\d9s` (logs).
+
 ## Connecting
 
 d9s picks the engine in this order, the same as the `docker` CLI:
