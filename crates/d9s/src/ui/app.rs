@@ -265,6 +265,8 @@ pub struct App {
     /// Where remembered projects are saved; `None` disables saving (tests).
     pub remembered_path: Option<PathBuf>,
     remembered_dirty: bool,
+    /// Containers changed since projects were last compared with the remembered ones.
+    projects_stale: bool,
     last_save: Option<Instant>,
     /// Used to mark remembered projects whose compose file is gone (stubbed in tests).
     pub file_exists: fn(&Path) -> bool,
@@ -300,6 +302,7 @@ impl App {
             remembered: Remembered::default(),
             remembered_path: None,
             remembered_dirty: false,
+            projects_stale: false,
             last_save: None,
             file_exists: |p| p.exists(),
             outputs: Vec::new(),
@@ -588,14 +591,20 @@ impl App {
                 | StoreUpdate::RemoveContainer(_)
         );
         self.store.apply(u);
-        if containers_changed {
+        self.projects_stale |= containers_changed;
+        self.dirty = true;
+    }
+
+    /// Work done once per batch of store updates rather than per update: deriving the Compose
+    /// projects costs O(containers), and a burst of events would otherwise repeat it each time.
+    pub fn after_updates(&mut self) {
+        if std::mem::take(&mut self.projects_stale) {
             let projects = self.projects();
             if self.remembered.observe(&projects, self.now) {
                 self.remembered_dirty = true;
                 self.maybe_save();
             }
         }
-        self.dirty = true;
     }
 
     pub fn on_msg(&mut self, m: AppMsg) {

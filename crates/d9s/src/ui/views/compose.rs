@@ -296,6 +296,27 @@ mod tests {
     }
 
     #[test]
+    fn container_bursts_update_remembered_projects_once_per_batch() {
+        let mut a = App::new(&Config::default());
+        a.engine.host = "unix:///test.sock".into();
+        for i in 0..50 {
+            a.on_update(StoreUpdate::UpsertContainer(svc(
+                &format!("{i}"),
+                "shop",
+                "web",
+                "running",
+            )));
+        }
+        assert!(a.remembered.projects.is_empty(), "not rebuilt per update");
+        a.after_updates();
+        assert_eq!(
+            a.remembered.projects.len(),
+            1,
+            "one flush records the project"
+        );
+    }
+
+    #[test]
     fn compose_view_snapshot() {
         let mut a = compose_app();
         insta::assert_snapshot!(crate::ui::testing::render_to_string(&mut a, 120, 8));
@@ -523,6 +544,7 @@ mod tests {
         a.on_update(StoreUpdate::UpsertContainer(svc(
             "n1", "new1", "web", "running",
         )));
+        a.after_updates();
         let saves = |a: &mut App| {
             a.take_requests()
                 .into_iter()
@@ -533,6 +555,7 @@ mod tests {
         a.on_update(StoreUpdate::UpsertContainer(svc(
             "n2", "new2", "web", "running",
         )));
+        a.after_updates();
         a.on_tick();
         assert_eq!(saves(&mut a), 0, "second save within 5s is deferred");
     }

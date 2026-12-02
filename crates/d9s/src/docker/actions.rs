@@ -574,6 +574,7 @@ mod compose_tests {
         app.on_update(StoreUpdate::ReplaceContainers(
             api.list_containers().await.unwrap(),
         ));
+        app.after_updates();
         let project = app
             .projects()
             .into_iter()
@@ -610,6 +611,7 @@ mod compose_tests {
         app.on_update(StoreUpdate::ReplaceContainers(
             api.list_containers().await.unwrap(),
         ));
+        app.after_updates();
         let p = app
             .projects()
             .into_iter()

@@ -130,6 +130,7 @@ fn perf_apply_1000_events_under_16ms() {
     for u in updates {
         a.on_update(u);
     }
+    a.after_updates(); // what the main loop does after draining a batch
     let e = t.elapsed();
     assert!(e < BUDGET, "1000 updates took {e:?}");
 }

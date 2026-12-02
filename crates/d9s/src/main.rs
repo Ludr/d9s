@@ -363,6 +363,7 @@ async fn run(
                         app.on_update(u);
                     }
                 }
+                app.after_updates();
             }
             _ = tokio::time::sleep_until(last_draw + FRAME), if app.dirty => {}
             Some(first) = msg_rx.recv() => for m in ui::app::recv_batch(&mut msg_rx, first, 4096) {
