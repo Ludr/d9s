@@ -32,8 +32,10 @@ fn main() -> anyhow::Result<()> {
     ui::terminal::install_panic_hook();
     let mut term = ui::terminal::setup()?;
     let result = rt.block_on(run(&mut term, &args, config));
-    ui::terminal::restore()?;
-    result
+    let restored = ui::terminal::restore();
+    // The error from the session matters more than one from restoring the terminal.
+    result?;
+    Ok(restored?)
 }
 
 fn init_logging(path: Option<PathBuf>) -> Option<tracing_appender::non_blocking::WorkerGuard> {
@@ -281,8 +283,11 @@ async fn run(
             match start_session(ep, &ch, &config) {
                 Ok(s) => session = Some(s),
                 Err(e) => {
+                    app.on_update(store::StoreUpdate::Conn(store::ConnState::Disconnected {
+                        error: e.clone(),
+                    }));
                     app.goto(ViewKind::Contexts);
-                    app.set_status(e, true);
+                    app.set_status(format!("{e} — press enter on the context to retry"), true);
                 }
             }
         }
@@ -293,6 +298,9 @@ async fn run(
     }
 
     let started = std::time::Instant::now();
+    // At most ~60 frames a second, however fast updates arrive.
+    const FRAME: Duration = Duration::from_millis(16);
+    let mut last_draw = tokio::time::Instant::now() - FRAME;
     let mut first_data_logged = false;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -305,8 +313,9 @@ async fn run(
             }
             handle_request(r, session.as_mut(), compose.as_ref(), &ch);
         }
-        if app.dirty {
+        if app.dirty && last_draw.elapsed() >= FRAME {
             term.draw(|f| app.render(f))?;
+            last_draw = tokio::time::Instant::now();
             app.dirty = false;
             if !first_data_logged && app.store.conn == store::ConnState::Connected {
                 first_data_logged = true;
@@ -355,7 +364,8 @@ async fn run(
                     }
                 }
             }
-            Some(m) = msg_rx.recv() => {
+            _ = tokio::time::sleep_until(last_draw + FRAME), if app.dirty => {}
+            Some(first) = msg_rx.recv() => for m in ui::app::recv_batch(&mut msg_rx, first, 4096) {
                 if let (AppMsg::ShellPicked { id, shell: Ok(sh) }, Some(s)) = (&m, &session) {
                     drop(events);
                     ui::terminal::leave_for_shell()?;
@@ -373,7 +383,7 @@ async fn run(
                     }
                     app.on_msg(m);
                 }
-            }
+            },
             _ = tick.tick() => app.on_tick(),
         }
     }

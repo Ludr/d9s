@@ -133,3 +133,40 @@ fn perf_apply_1000_events_under_16ms() {
     let e = t.elapsed();
     assert!(e < BUDGET, "1000 updates took {e:?}");
 }
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timing: run with --release")]
+fn perf_log_flood_100k_messages() {
+    use crate::ui::app::{AppMsg, LogTarget, Screen, recv_batch};
+    use crate::ui::views::logs::LogLine;
+    let mut a = app_with_100();
+    a.push(Screen::Logs(LogTarget::Container(format!("{:064x}", 1))));
+    let g = a.logs.as_ref().unwrap().generation;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for i in 0..100_000 {
+        let text = format!("flood {i} some typical log line with a few words in it");
+        tx.send(AppMsg::Log(
+            g,
+            LogLine {
+                prefix: None,
+                stderr: false,
+                ts: None,
+                text,
+            },
+        ))
+        .unwrap();
+    }
+    let t = Instant::now();
+    let mut frames = 0;
+    while let Ok(first) = rx.try_recv() {
+        for m in recv_batch(&mut rx, first, 4096) {
+            a.on_msg(m);
+        }
+        render_to_string(&mut a, 200, 50);
+        frames += 1;
+    }
+    let e = t.elapsed();
+    assert!(frames <= 100_000 / 4096 + 1, "{frames} frames");
+    assert!(e < Duration::from_millis(500), "100k log lines took {e:?}");
+    assert_eq!(a.logs.as_ref().unwrap().buf.len(), 10_000);
+}

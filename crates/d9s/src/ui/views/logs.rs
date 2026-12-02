@@ -118,10 +118,20 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
     let height = area.height as usize;
     let len = st.buf.len();
     let max_scroll = len.saturating_sub(height);
-    if st.follow {
-        app.text.scroll = max_scroll;
+    let mut skip_rows = 0;
+    if st.follow && app.text.wrap {
+        let rows = st
+            .buf
+            .iter()
+            .rev()
+            .map(|l| super::text::wrapped_rows(&styled(l, st.timestamps), area.width));
+        (app.text.scroll, skip_rows) = super::text::bottom_window(len, rows, height);
+    } else {
+        if st.follow {
+            app.text.scroll = max_scroll;
+        }
+        app.text.scroll = app.text.scroll.min(max_scroll);
     }
-    app.text.scroll = app.text.scroll.min(max_scroll);
     let needle = app.text.search.to_lowercase();
     let mut lines: Vec<Line> = st
         .buf
@@ -145,7 +155,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
     }
     let mut p = Paragraph::new(lines);
     if app.text.wrap {
-        p = p.wrap(Wrap { trim: false });
+        p = p.wrap(Wrap { trim: false }).scroll((skip_rows, 0));
     }
     f.render_widget(p, area);
 }
@@ -274,6 +284,36 @@ mod tests {
         assert!(a.logs.as_ref().unwrap().follow);
         let t = crate::ui::testing::render_to_string(&mut a, 80, 20);
         assert!(t.contains("l199"));
+    }
+
+    #[test]
+    fn wrapped_follow_shows_the_newest_line() {
+        let mut a = logs_app();
+        for i in 0..30 {
+            feed(&mut a, line(&format!("{} END{i}", "word ".repeat(30))));
+        }
+        a.handle_key(key('w'));
+        let t = crate::ui::testing::render_to_string(&mut a, 60, 12);
+        assert!(t.contains("END29"), "newest line hidden:\n{t}");
+    }
+
+    #[test]
+    fn wrapped_text_view_follows_the_bottom() {
+        use crate::ui::views::text::{TextState, render_text};
+        let lines: Vec<ratatui::text::Line<'static>> = (0..30)
+            .map(|i| format!("{} END{i}", "word ".repeat(30)).into())
+            .collect();
+        let mut st = TextState {
+            wrap: true,
+            follow: true,
+            ..Default::default()
+        };
+        let backend = ratatui::backend::TestBackend::new(60, 12);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| render_text(f, f.area(), lines.clone(), &mut st))
+            .unwrap();
+        let t = format!("{:?}", term.backend().buffer());
+        assert!(t.contains("END29"), "newest line hidden:\n{t}");
     }
 
     #[test]

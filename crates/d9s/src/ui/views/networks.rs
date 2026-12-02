@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn delete_network_dispatches() {
         let mut a = networks_app();
-        a.selected.insert(ViewKind::Networks, 2);
+        a.select(ViewKind::Networks, 2);
         a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
         a.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(

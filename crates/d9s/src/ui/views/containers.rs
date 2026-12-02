@@ -186,6 +186,32 @@ mod tests {
     }
 
     #[test]
+    fn selection_stays_on_the_same_container_when_rows_shift() {
+        let mut a = app_with(vec![
+            row("1", "api", "running", "Up"),
+            row("3", "web", "running", "Up"),
+        ]);
+        crate::ui::testing::render_to_string(&mut a, 120, 10);
+        a.handle_key(key('j'));
+        assert_eq!(a.selected_id().as_deref(), Some("3"));
+        crate::ui::testing::render_to_string(&mut a, 120, 10);
+        // a new container sorts in above the cursor
+        a.on_update(StoreUpdate::UpsertContainer(row(
+            "2", "db", "running", "Up",
+        )));
+        crate::ui::testing::render_to_string(&mut a, 120, 10);
+        assert_eq!(a.selected_id().as_deref(), Some("3"));
+        assert_eq!(
+            a.handle_key(key('r')),
+            Effect::Dispatch(Action::Restart("3".into()))
+        );
+        // the selected container goes away: the cursor keeps its position
+        a.on_update(StoreUpdate::RemoveContainer("3".into()));
+        crate::ui::testing::render_to_string(&mut a, 120, 10);
+        assert_eq!(a.selected_id().as_deref(), Some("2"));
+    }
+
+    #[test]
     fn x_on_running_dispatches_startstop() {
         let mut a = app_with(vec![row("1", "web", "running", "Up 2 hours")]);
         assert_eq!(

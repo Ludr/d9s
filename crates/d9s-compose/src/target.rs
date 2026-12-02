@@ -95,7 +95,9 @@ impl Target {
         a
     }
 
-    /// Environment variables selecting the Docker engine for the child process.
+    /// Environment variables selecting the Docker engine for the child process. Commands built
+    /// from this target also remove the other variable (`DOCKER_HOST` or `DOCKER_CONTEXT`)
+    /// inherited from the parent, since the docker CLI would let `DOCKER_HOST` win.
     pub fn env(&self) -> Vec<(&'static str, String)> {
         match &self.engine {
             Some(Engine::Context(c)) => vec![("DOCKER_CONTEXT", c.clone())],

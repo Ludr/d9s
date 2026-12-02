@@ -70,10 +70,13 @@ pub struct StatsManager {
     streams: HashMap<String, CancellationToken>,
     /// The last requested set, to make repeated calls no-ops.
     last: Vec<String>,
+    /// Streams that ended on their own are restarted no sooner than this.
+    pub(crate) retry_after: HashMap<String, tokio::time::Instant>,
 }
 
 impl StatsManager {
     pub const MAX_STREAMS: usize = 30;
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// Streams are children of `parent` (the session), so a context switch stops them.
     pub fn new(parent: CancellationToken) -> Self {
@@ -81,6 +84,7 @@ impl StatsManager {
             parent,
             streams: HashMap::new(),
             last: Vec::new(),
+            retry_after: HashMap::new(),
         }
     }
 
@@ -91,7 +95,20 @@ impl StatsManager {
         running_visible: &[String],
         tx: &UnboundedSender<StoreUpdate>,
     ) {
-        if self.last == running_visible {
+        // A stream that ended on its own cancelled its token: forget it and retry later.
+        let now = tokio::time::Instant::now();
+        let before = self.streams.len();
+        self.streams.retain(|id, tok| {
+            let dead = tok.is_cancelled() && !self.parent.is_cancelled();
+            if dead {
+                self.retry_after.insert(id.clone(), now + Self::RETRY);
+            }
+            !dead
+        });
+        let retries = self.retry_after.len();
+        self.retry_after.retain(|_, t| *t > now);
+        let changed = self.streams.len() != before || self.retry_after.len() != retries;
+        if self.last == running_visible && !changed {
             return;
         }
         self.last = running_visible.to_vec();
@@ -104,7 +121,7 @@ impl StatsManager {
             keep
         });
         for id in want {
-            if self.streams.contains_key(id) {
+            if self.streams.contains_key(id) || self.retry_after.contains_key(id) {
                 continue;
             }
             let tok = self.parent.child_token();
@@ -133,6 +150,11 @@ fn spawn_stream(
     tokio::spawn(async move {
         let opts = StatsOptionsBuilder::new().stream(true).build();
         let mut stream = docker.stats(&id, Some(opts));
+        // Ending on its own (not cancelled): the last sample is stale, and the manager may retry.
+        let ended = |tx: &UnboundedSender<StoreUpdate>| {
+            cancel.cancel();
+            let _ = tx.send(StoreUpdate::StatsGone(id.clone()));
+        };
         loop {
             let item = tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -151,9 +173,9 @@ fn spawn_stream(
                 }
                 Some(Err(e)) => {
                     tracing::debug!("stats {id}: {e}");
-                    return;
+                    return ended(&tx);
                 }
-                None => return,
+                None => return ended(&tx),
             }
         }
     });
@@ -212,6 +234,25 @@ mod tests {
 
     fn ids(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("c{i}")).collect()
+    }
+
+    #[tokio::test]
+    async fn ended_stream_clears_its_sample_and_is_retried_later() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut m = StatsManager::new(tokio_util::sync::CancellationToken::new());
+        m.set_visible(&dead_docker(), &ids(1), &tx);
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        assert!(
+            matches!(gone, Ok(Some(StoreUpdate::StatsGone(ref id))) if id == "c0"),
+            "{gone:?}"
+        );
+        // same visible set: the dead stream is dropped, but not restarted at once
+        m.set_visible(&dead_docker(), &ids(1), &tx);
+        assert!(m.active().is_empty());
+        m.retry_after
+            .insert("c0".into(), tokio::time::Instant::now());
+        m.set_visible(&dead_docker(), &ids(1), &tx);
+        assert_eq!(m.active(), ids(1), "retried after the backoff");
     }
 
     #[tokio::test]

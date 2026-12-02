@@ -205,7 +205,7 @@ mod tests {
             .iter()
             .position(|r| r.id == id)
             .unwrap();
-        a.selected.insert(ViewKind::Images, i);
+        a.select(ViewKind::Images, i);
     }
 
     #[test]

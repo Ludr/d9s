@@ -273,7 +273,7 @@ mod tests {
             .iter()
             .position(|r| r.id == name)
             .unwrap();
-        a.selected.insert(ViewKind::Compose, i);
+        a.select(ViewKind::Compose, i);
     }
 
     fn shop_key() -> ProjectKey {

@@ -58,3 +58,41 @@ impl OutputPanel {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::ui::app::{App, Screen};
+    use std::time::Instant;
+
+    fn timed_render(lines: usize) -> std::time::Duration {
+        let mut a = App::new(&Config::default());
+        a.outputs.push(OutputPanel::new("compose build x".into()));
+        for i in 0..lines {
+            a.outputs[0].push(format!(
+                "#{i} [stage 3/7] RUN cargo build --release --locked ................"
+            ));
+        }
+        a.push(Screen::Output(0));
+        a.text.follow = true;
+        let t = Instant::now();
+        for _ in 0..20 {
+            crate::ui::testing::render_to_string(&mut a, 120, 40);
+        }
+        let t = t.elapsed();
+        let screen = crate::ui::testing::render_to_string(&mut a, 120, 40);
+        if lines > 0 {
+            assert!(
+                screen.contains(&format!("#{} [stage", lines - 1)),
+                "follows the bottom:\n{screen}"
+            );
+        }
+        t
+    }
+
+    #[test]
+    fn follows_the_bottom_of_long_output() {
+        timed_render(10_000);
+    }
+}

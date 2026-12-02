@@ -135,7 +135,16 @@ impl Compose {
             .args(target.global_args())
             .arg(sub)
             .args(args);
-        cmd.envs(target.env());
+        // The docker CLI lets an inherited DOCKER_HOST win over DOCKER_CONTEXT, so the engine
+        // variable we set must be the only one the child sees.
+        for (k, v) in target.env() {
+            let other = if k == "DOCKER_CONTEXT" {
+                "DOCKER_HOST"
+            } else {
+                "DOCKER_CONTEXT"
+            };
+            cmd.env_remove(other).env(k, v);
+        }
         cmd.stdin(Stdio::null());
         cmd
     }
@@ -193,6 +202,53 @@ pub(crate) fn parse_version(s: &str) -> Option<Version> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn envs(c: &tokio::process::Command) -> Vec<(String, Option<String>)> {
+        let mut v: Vec<_> = c
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn engine_env_removes_the_other_variable() {
+        let c = Compose {
+            program: "docker".into(),
+            prefix: vec!["compose".into()],
+            flavor: Flavor::Plugin,
+            version: Version {
+                major: 2,
+                minor: 30,
+                patch: 0,
+            },
+        };
+        let ctx = c.command(&Target::new().docker_context("colima"), &[], "ls", &[]);
+        assert_eq!(
+            envs(&ctx),
+            [
+                ("DOCKER_CONTEXT".into(), Some("colima".into())),
+                ("DOCKER_HOST".into(), None)
+            ]
+        );
+        let host = c.command(&Target::new().docker_host("unix:///s.sock"), &[], "ls", &[]);
+        assert_eq!(
+            envs(&host),
+            [
+                ("DOCKER_CONTEXT".into(), None),
+                ("DOCKER_HOST".into(), Some("unix:///s.sock".into()))
+            ]
+        );
+        let none = c.command(&Target::new(), &[], "ls", &[]);
+        assert_eq!(envs(&none), []);
+    }
 
     fn v(major: u32, minor: u32, patch: u32) -> Option<Version> {
         Some(Version {

@@ -30,7 +30,7 @@ pub fn spawn_log_streams(
                 .tail(&tail.to_string())
                 .build();
             let mut stream = docker.logs(&id, Some(opts));
-            let mut carry = [String::new(), String::new()];
+            let mut carry = [LineSplitter::default(), LineSplitter::default()];
             loop {
                 let item = tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -57,18 +57,66 @@ pub fn spawn_log_streams(
                     }
                     None => return,
                 };
-                let buf = &mut carry[stderr as usize];
-                buf.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(i) = buf.find('\n') {
-                    let raw: String = buf.drain(..=i).collect();
-                    let line =
-                        parse_line(raw.trim_end_matches(['\n', '\r']), prefix.clone(), stderr);
+                for raw in carry[stderr as usize].push(&bytes) {
+                    let line = parse_line(&raw, prefix.clone(), stderr);
                     if tx.send(AppMsg::Log(generation, line)).is_err() {
                         return;
                     }
                 }
             }
         });
+    }
+}
+
+/// Splits a byte stream into lines with bounded memory: an overlong line is emitted once,
+/// cut at `MAX_LINE_BYTES` with `…`, and the rest of it is skipped up to its newline.
+#[derive(Default)]
+pub struct LineSplitter {
+    buf: Vec<u8>,
+    /// Inside an overlong line whose head was already emitted.
+    skipping: bool,
+}
+
+impl LineSplitter {
+    pub fn push(&mut self, mut bytes: &[u8]) -> Vec<String> {
+        use crate::ui::views::logs::MAX_LINE_BYTES;
+        let mut out = Vec::new();
+        while !bytes.is_empty() {
+            match bytes.iter().position(|b| *b == b'\n') {
+                Some(i) => {
+                    if !std::mem::take(&mut self.skipping) {
+                        self.buf.extend_from_slice(&bytes[..i]);
+                        let line = String::from_utf8_lossy(&self.buf);
+                        out.push(line.trim_end_matches('\r').to_string());
+                    }
+                    self.buf.clear();
+                    bytes = &bytes[i + 1..];
+                }
+                None => {
+                    if !self.skipping {
+                        let room = MAX_LINE_BYTES - self.buf.len();
+                        self.buf.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                        if bytes.len() >= room {
+                            let mut line = String::from_utf8_lossy(&self.buf).into_owned();
+                            while line.len() > MAX_LINE_BYTES {
+                                line.pop();
+                            }
+                            line.push('…');
+                            out.push(line);
+                            self.buf.clear();
+                            self.skipping = true;
+                        }
+                    }
+                    bytes = &[];
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn buffered(&self) -> usize {
+        self.buf.len()
     }
 }
 
@@ -154,5 +202,41 @@ mod tests {
             .output();
         assert!(got.iter().any(|l| l.text == "out1" && !l.stderr));
         assert!(got.iter().any(|l| l.text == "err1" && l.stderr));
+    }
+}
+
+#[cfg(test)]
+mod splitter_tests {
+    use super::*;
+    use crate::ui::views::logs::MAX_LINE_BYTES;
+
+    #[test]
+    fn splits_across_chunks() {
+        let mut s = LineSplitter::default();
+        assert!(s.push(b"hel").is_empty());
+        assert_eq!(s.push(b"lo\nwor"), vec!["hello".to_string()]);
+        assert_eq!(
+            s.push(b"ld\r\n\n"),
+            vec!["world".to_string(), String::new()]
+        );
+    }
+
+    #[test]
+    fn bounds_unterminated_input() {
+        let mut s = LineSplitter::default();
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut out = vec![];
+        for _ in 0..160 {
+            out.extend(s.push(&chunk)); // 10 MiB without a newline
+            assert!(
+                s.buffered() <= MAX_LINE_BYTES,
+                "buffer grew to {}",
+                s.buffered()
+            );
+        }
+        assert_eq!(out.len(), 1, "one truncated line for the whole run");
+        assert!(out[0].ends_with('…') && out[0].len() <= MAX_LINE_BYTES + 3);
+        // the rest of the overlong line is dropped up to its newline, then splitting resumes
+        assert_eq!(s.push(b"tail\nnext\n"), vec!["next".to_string()]);
     }
 }

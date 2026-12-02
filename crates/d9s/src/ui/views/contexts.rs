@@ -74,7 +74,10 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
         app.set_status(format!("{name}: {why}"), true);
         return Some(Effect::None);
     }
-    if is_current(app, &c) {
+    // Re-entering the current context reconnects when it isn't connected (e.g. the engine was
+    // down at startup and has come up since).
+    let connected = matches!(app.store.conn, crate::store::ConnState::Connected);
+    if is_current(app, &c) && connected {
         app.set_status(format!("already using {name}"), false);
         return Some(Effect::None);
     }
@@ -145,7 +148,7 @@ mod tests {
             .iter()
             .position(|r| r.id == name)
             .unwrap();
-        a.selected.insert(ViewKind::Contexts, i);
+        a.select(ViewKind::Contexts, i);
     }
 
     fn enter() -> KeyEvent {
@@ -176,6 +179,7 @@ mod tests {
     #[test]
     fn enter_on_current_does_nothing() {
         let mut a = contexts_app();
+        a.on_update(StoreUpdate::Conn(crate::store::ConnState::Connected));
         select(&mut a, "colima");
         assert_eq!(a.handle_key(enter()), Effect::None);
         assert!(
@@ -184,6 +188,25 @@ mod tests {
                 .unwrap()
                 .text
                 .contains("already using colima")
+        );
+    }
+
+    #[test]
+    fn enter_on_current_context_reconnects_when_not_connected() {
+        let mut a = contexts_app();
+        a.on_update(StoreUpdate::Conn(crate::store::ConnState::Disconnected {
+            error: "no socket".into(),
+        }));
+        select(&mut a, "colima");
+        assert_eq!(
+            a.handle_key(enter()),
+            Effect::SwitchContext("colima".into())
+        );
+        a.on_update(StoreUpdate::Conn(crate::store::ConnState::Connecting));
+        assert_eq!(
+            a.handle_key(enter()),
+            Effect::SwitchContext("colima".into()),
+            "never connected yet"
         );
     }
 

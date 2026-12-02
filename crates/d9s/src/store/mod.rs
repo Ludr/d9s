@@ -95,6 +95,8 @@ pub enum StoreUpdate {
     ReplaceVolumes(Vec<VolumeRow>),
     ReplaceNetworks(Vec<NetworkRow>),
     Stats(String, StatsSample),
+    /// The stats stream for this container ended; its last sample is no longer live.
+    StatsGone(String),
     Conn(ConnState),
     Clear,
 }
@@ -143,6 +145,9 @@ impl Store {
                     self.stats.insert(id, s);
                 }
             }
+            StoreUpdate::StatsGone(id) => {
+                self.stats.remove(&id);
+            }
             StoreUpdate::Conn(c) => self.conn = c,
             StoreUpdate::Clear => {
                 let generation = self.generation;
@@ -180,6 +185,15 @@ mod tests {
             mem_bytes: 2,
             mem_limit: 3,
         }
+    }
+
+    #[test]
+    fn stats_gone_removes_the_sample() {
+        let mut s = Store::default();
+        s.apply(StoreUpdate::ReplaceContainers(vec![c("1", "a", "running")]));
+        s.apply(StoreUpdate::Stats("1".into(), sample()));
+        s.apply(StoreUpdate::StatsGone("1".into()));
+        assert!(s.stats.is_empty());
     }
 
     #[test]

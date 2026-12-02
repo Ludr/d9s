@@ -41,13 +41,49 @@ pub fn find(lines: &[String], from: usize, needle: &str, forward: bool) -> Optio
         .find(|&i| lines[i].to_lowercase().contains(&n))
 }
 
+/// With wrapping, where to start so the last line ends on the bottom row: the index of the first
+/// line shown and how many of its wrapped rows to skip. `rows_from_end` yields each line's
+/// wrapped height, last line first.
+pub fn bottom_window(
+    len: usize,
+    rows_from_end: impl Iterator<Item = usize>,
+    height: usize,
+) -> (usize, u16) {
+    let mut rows = 0;
+    for (i, h) in rows_from_end.enumerate() {
+        if rows + h >= height {
+            return (len - 1 - i, (rows + h - height) as u16);
+        }
+        rows += h;
+    }
+    (0, 0)
+}
+
+/// Rows `line` takes when wrapped to `width`.
+pub fn wrapped_rows(line: &Line, width: u16) -> usize {
+    Paragraph::new(line.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(width)
+        .max(1)
+}
+
 pub fn render_text(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, st: &mut TextState) {
     let height = area.height as usize;
     let max_scroll = lines.len().saturating_sub(height);
-    if st.follow {
+    let mut skip_rows = 0;
+    if st.follow && st.wrap {
+        let rows = lines.iter().rev().map(|l| wrapped_rows(l, area.width));
+        (st.scroll, skip_rows) = bottom_window(lines.len(), rows, height);
+    } else if st.follow {
         st.scroll = max_scroll;
     }
-    st.scroll = st.scroll.min(max_scroll);
+    // Wrapped lines can take several rows, so the wrapped window may start past `max_scroll`.
+    let limit = if st.wrap {
+        lines.len().saturating_sub(1)
+    } else {
+        max_scroll
+    };
+    st.scroll = st.scroll.min(limit);
     let needle = st.search.to_lowercase();
     let visible: Vec<Line> = lines
         .into_iter()
@@ -63,7 +99,7 @@ pub fn render_text(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, st: &mu
         .collect();
     let mut p = Paragraph::new(visible);
     if st.wrap {
-        p = p.wrap(Wrap { trim: false });
+        p = p.wrap(Wrap { trim: false }).scroll((skip_rows, 0));
     }
     f.render_widget(p, area);
 }

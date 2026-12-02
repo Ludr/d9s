@@ -212,6 +212,23 @@ pub enum AppMsg {
     DiskUsage(Option<crate::docker::df::DiskUsage>),
 }
 
+/// `first` plus whatever else is already queued, up to `max` messages, so a flood of log lines
+/// is applied in one go and drawn once.
+pub fn recv_batch(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppMsg>,
+    first: AppMsg,
+    max: usize,
+) -> Vec<AppMsg> {
+    let mut v = vec![first];
+    while v.len() < max {
+        match rx.try_recv() {
+            Ok(m) => v.push(m),
+            Err(_) => break,
+        }
+    }
+    v
+}
+
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -225,6 +242,9 @@ pub struct App {
     pub mode: Mode,
     pub filters: HashMap<ViewKind, String>,
     pub selected: HashMap<ViewKind, usize>,
+    /// Id of the selected row per view: rows update live, so the cursor follows the row, and
+    /// `selected` is only the fallback when that row is gone.
+    selected_ids: HashMap<ViewKind, String>,
     pub status: Option<Status>,
     pub store: Store,
     pub engine: EngineInfo,
@@ -263,6 +283,7 @@ impl App {
             mode: Mode::Normal,
             filters: HashMap::new(),
             selected: HashMap::new(),
+            selected_ids: HashMap::new(),
             status: None,
             store: Store::default(),
             engine: EngineInfo::default(),
@@ -455,6 +476,7 @@ impl App {
         self.goto(start);
         self.filters.clear();
         self.selected.clear();
+        self.selected_ids.clear();
         self.set_status(format!("switched to {name}"), false);
     }
 
@@ -499,16 +521,35 @@ impl App {
         filter_rows(views::list_spec(self, v).rows, self.filter_of(v))
     }
 
-    pub fn selected_index(&self, v: &ViewKind) -> usize {
-        self.selected.get(v).copied().unwrap_or(0)
+    /// Select row `index` of view `v` (forgetting which row was selected before).
+    pub fn select(&mut self, v: ViewKind, index: usize) {
+        self.selected_ids.remove(&v);
+        self.selected.insert(v, index);
+    }
+
+    /// Index of the selected row within `rows`: the remembered row if still present, else the
+    /// remembered position clamped to the list.
+    fn selection_in(&self, v: &ViewKind, rows: &[ListRow]) -> usize {
+        self.selected_ids
+            .get(v)
+            .and_then(|id| rows.iter().position(|r| &r.id == id))
+            .unwrap_or_else(|| self.selected.get(v).copied().unwrap_or(0))
+            .min(rows.len().saturating_sub(1))
+    }
+
+    fn set_selection(&mut self, v: &ViewKind, rows: &[ListRow], index: usize) {
+        self.selected.insert(v.clone(), index);
+        match rows.get(index) {
+            Some(r) => self.selected_ids.insert(v.clone(), r.id.clone()),
+            None => self.selected_ids.remove(v),
+        };
     }
 
     /// Id of the selected row in the current list view.
     pub fn selected_id(&self) -> Option<String> {
         let v = self.current_view()?;
         let rows = self.visible_rows(v);
-        rows.get(self.selected_index(v).min(rows.len().saturating_sub(1)))
-            .map(|r| r.id.clone())
+        rows.get(self.selection_in(v, &rows)).map(|r| r.id.clone())
     }
 
     pub fn on_update(&mut self, u: StoreUpdate) {
@@ -707,7 +748,7 @@ impl App {
             _ => {}
         }
         self.filters.insert(v.clone(), buf.clone());
-        self.selected.insert(v, 0);
+        self.select(v, 0);
         self.mode = Mode::Filter(buf);
         Effect::None
     }
@@ -839,9 +880,9 @@ impl App {
 
     /// Up/down/j/k/g/G/page keys on a list. Returns true if handled.
     fn move_selection(&mut self, v: &ViewKind, k: KeyEvent) -> bool {
-        let len = self.visible_rows(v).len();
-        let cur = self.selected_index(v).min(len.saturating_sub(1));
-        let last = len.saturating_sub(1);
+        let rows = self.visible_rows(v);
+        let cur = self.selection_in(v, &rows);
+        let last = rows.len().saturating_sub(1);
         let next = match k.code {
             KeyCode::Up | KeyCode::Char('k') => cur.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => (cur + 1).min(last),
@@ -851,7 +892,7 @@ impl App {
             KeyCode::PageDown => (cur + 20).min(last),
             _ => return false,
         };
-        self.selected.insert(v.clone(), next);
+        self.set_selection(v, &rows, next);
         true
     }
 
@@ -868,10 +909,8 @@ impl App {
             Screen::List(v) => {
                 let mut spec = views::list_spec(self, v);
                 spec.rows = filter_rows(spec.rows, self.filter_of(v));
-                let sel = self
-                    .selected_index(v)
-                    .min(spec.rows.len().saturating_sub(1));
-                self.selected.insert(v.clone(), sel);
+                let sel = self.selection_in(v, &spec.rows);
+                self.set_selection(v, &spec.rows, sel);
                 let offset = render_table(f, body, &spec, sel);
                 let shown = body.height.saturating_sub(1) as usize; // minus the header row
                 let end = (offset + shown).min(spec.rows.len());
