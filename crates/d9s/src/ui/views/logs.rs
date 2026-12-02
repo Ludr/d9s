@@ -137,7 +137,7 @@ pub fn render(app: &mut App, f: &mut Frame, area: Rect) {
             }
         })
         .collect();
-    if lines.is_empty() {
+    if st.buf.is_empty() {
         lines.push(Line::from(Span::styled(
             "waiting for log output…",
             Style::new().fg(Color::DarkGray),

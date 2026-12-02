@@ -1,11 +1,11 @@
-// Build-out in progress: some items are wired up by later tasks. Removed at the end of v1.
-#![allow(dead_code)]
-
 mod cli;
 mod config;
 mod docker;
 mod store;
 mod ui;
+
+#[cfg(test)]
+mod perf_tests;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -292,6 +292,8 @@ async fn run(
         }
     }
 
+    let started = std::time::Instant::now();
+    let mut first_data_logged = false;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
@@ -306,6 +308,10 @@ async fn run(
         if app.dirty {
             term.draw(|f| app.render(f))?;
             app.dirty = false;
+            if !first_data_logged && app.store.conn == store::ConnState::Connected {
+                first_data_logged = true;
+                tracing::info!("first frame with data after {:?}", started.elapsed());
+            }
             if let Some(s) = session.as_mut() {
                 s.stats
                     .set_visible(&s.docker, &app.visible_running, &s.store_tx);
@@ -319,7 +325,7 @@ async fn run(
                         Effect::None => {}
                         Effect::Dispatch(a) => match &session {
                             Some(s) => {
-                                let ctx = ActionCtx { docker: s.docker.clone(), endpoint: s.endpoint.clone() };
+                                let ctx = ActionCtx { docker: s.docker.clone() };
                                 spawn_action(&ctx, a, ch.msg_tx.clone());
                             }
                             None => app.set_status("not connected to a Docker engine", true),

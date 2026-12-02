@@ -10,6 +10,8 @@ use crate::docker::actions::Action;
 /// What happens when a dialog is confirmed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DialogAction {
+    /// Only used by tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     None,
     Dispatch(Action),
     /// Checkbox 0 (if present) is "force".

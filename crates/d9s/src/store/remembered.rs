@@ -77,6 +77,7 @@ impl Remembered {
         self.projects.remove(&key_str(key));
     }
 
+    #[cfg(test)]
     pub fn get(&self, key: &ProjectKey) -> Option<&RememberedProject> {
         self.projects.get(&key_str(key))
     }

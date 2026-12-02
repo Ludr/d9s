@@ -281,7 +281,6 @@ pub enum ActionResult {
 #[derive(Clone)]
 pub struct ActionCtx {
     pub docker: Docker,
-    pub endpoint: Endpoint,
 }
 
 pub fn spawn_action(ctx: &ActionCtx, a: Action, tx: UnboundedSender<AppMsg>) {
@@ -472,7 +471,6 @@ mod tests {
         let endpoint = resolve(&ResolveInput::from_process(&args)).unwrap();
         let ctx = ActionCtx {
             docker: crate::docker::connect::connect(&endpoint).unwrap(),
-            endpoint,
         };
         let msg = run(&ctx, &Action::Restart(id.clone())).await;
         let _ = std::process::Command::new("docker")

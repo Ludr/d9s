@@ -53,17 +53,6 @@ pub fn back_from_shell(term: &mut Term) -> io::Result<()> {
     term.clear()
 }
 
-/// Hand the terminal to `f` (e.g. an interactive shell), then take it back.
-pub fn suspend<T>(term: &mut Term, f: impl FnOnce() -> T) -> io::Result<T> {
-    restore()?;
-    let out = f();
-    enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)?;
-    term.hide_cursor()?;
-    term.clear()?;
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
