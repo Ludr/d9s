@@ -70,29 +70,94 @@ pub fn force_full_redraw<B: ratatui::backend::Backend>(
 mod tests {
     use super::*;
 
+    /// An in-memory backend that fails any cursor-position query (a real terminal would have
+    /// to answer one) and counts the cells each draw writes. Works without a tty, as on CI.
+    struct NoCursorQuery {
+        inner: ratatui::backend::TestBackend,
+        drawn: usize,
+    }
+
+    /// TestBackend never fails (its error type is uninhabited).
+    fn ok<T>(r: Result<T, std::convert::Infallible>) -> io::Result<T> {
+        match r {
+            Ok(v) => Ok(v),
+            Err(e) => match e {},
+        }
+    }
+
+    impl ratatui::backend::Backend for NoCursorQuery {
+        type Error = io::Error;
+        fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+        where
+            I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+        {
+            let cells: Vec<_> = content.collect();
+            self.drawn += cells.len();
+            ok(self.inner.draw(cells.into_iter()))
+        }
+        fn hide_cursor(&mut self) -> io::Result<()> {
+            ok(self.inner.hide_cursor())
+        }
+        fn show_cursor(&mut self) -> io::Result<()> {
+            ok(self.inner.show_cursor())
+        }
+        fn get_cursor_position(&mut self) -> io::Result<ratatui::layout::Position> {
+            Err(io::Error::other(
+                "asked the terminal for the cursor position",
+            ))
+        }
+        fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+            &mut self,
+            p: P,
+        ) -> io::Result<()> {
+            ok(self.inner.set_cursor_position(p))
+        }
+        fn clear(&mut self) -> io::Result<()> {
+            ok(self.inner.clear())
+        }
+        fn clear_region(&mut self, t: ratatui::backend::ClearType) -> io::Result<()> {
+            ok(self.inner.clear_region(t))
+        }
+        fn size(&self) -> io::Result<ratatui::layout::Size> {
+            ok(self.inner.size())
+        }
+        fn window_size(&mut self) -> io::Result<ratatui::backend::WindowSize> {
+            ok(self.inner.window_size())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            ok(self.inner.flush())
+        }
+    }
+
     /// Returning from a shell must not ask the terminal for the cursor position: the reply can
     /// be swallowed by crossterm's reader from before the shell, which left the screen black
-    /// until the next key press. A backend writing into a Vec can't answer such a query.
+    /// until a key press, or made d9s quit ("cursor position could not be read").
     #[test]
-    fn full_redraw_does_not_query_the_cursor() {
-        #[derive(Clone, Default)]
-        struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
-        impl io::Write for Shared {
-            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-                self.0.borrow_mut().extend_from_slice(b);
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let out = Shared::default();
-        let mut t = Terminal::new(CrosstermBackend::new(out.clone())).unwrap();
-        let start = std::time::Instant::now();
-        force_full_redraw(&mut t).expect("no cursor query, so no error");
-        assert!(start.elapsed() < std::time::Duration::from_millis(500));
-        let written = String::from_utf8_lossy(&out.0.borrow()).into_owned();
-        assert!(written.contains("\x1b[2J"), "screen cleared: {written:?}");
+    fn full_redraw_does_not_query_the_cursor_and_repaints_everything() {
+        let backend = NoCursorQuery {
+            inner: ratatui::backend::TestBackend::new(20, 3),
+            drawn: 0,
+        };
+        let mut t = Terminal::new(backend).unwrap();
+        let frame = |f: &mut ratatui::Frame| f.render_widget("hello", f.area());
+        t.draw(frame).unwrap();
+        t.backend_mut().drawn = 0;
+        t.draw(frame).unwrap();
+        assert_eq!(
+            t.backend().drawn,
+            0,
+            "an unchanged frame normally writes nothing"
+        );
+        t.clear()
+            .expect_err("sanity: Terminal::clear asks for the cursor");
+        force_full_redraw(&mut t).expect("no cursor query");
+        t.draw(frame).unwrap();
+        // the screen was cleared, so the whole frame's content ("hello") is written again
+        assert_eq!(
+            t.backend().drawn,
+            "hello".len(),
+            "frame repainted after the redraw"
+        );
     }
 
     /// Runs this test again in a child process with `D9S_PANIC_CHILD` set.
