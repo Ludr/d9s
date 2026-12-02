@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod docker;
+mod store;
 
 use clap::Parser;
 
