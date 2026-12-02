@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "d9s"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "bollard",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "d9s-compose"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
