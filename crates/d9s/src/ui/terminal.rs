@@ -16,7 +16,7 @@ pub fn setup() -> io::Result<Term> {
         execute!(io::stdout(), EnterAlternateScreen)?;
         let mut t = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         t.hide_cursor()?;
-        t.clear()?;
+        force_full_redraw(&mut t)?;
         Ok(t)
     })();
     if entered.is_err() {
@@ -53,12 +53,47 @@ pub fn back_from_shell(term: &mut Term) -> io::Result<()> {
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen)?;
     term.hide_cursor()?;
-    term.clear()
+    force_full_redraw(term)
+}
+
+/// Clear the screen and make the next draw repaint everything. Unlike `Terminal::clear`, this
+/// doesn't ask the terminal where the cursor is, which can wait for a key press after a shell.
+pub fn force_full_redraw<B: ratatui::backend::Backend>(
+    t: &mut Terminal<B>,
+) -> Result<(), B::Error> {
+    let size = t.size()?;
+    // for a fullscreen viewport, resize clears the screen and resets the previous frame
+    t.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Returning from a shell must not ask the terminal for the cursor position: the reply can
+    /// be swallowed by crossterm's reader from before the shell, which left the screen black
+    /// until the next key press. A backend writing into a Vec can't answer such a query.
+    #[test]
+    fn full_redraw_does_not_query_the_cursor() {
+        #[derive(Clone, Default)]
+        struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+        impl io::Write for Shared {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let out = Shared::default();
+        let mut t = Terminal::new(CrosstermBackend::new(out.clone())).unwrap();
+        let start = std::time::Instant::now();
+        force_full_redraw(&mut t).expect("no cursor query, so no error");
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        let written = String::from_utf8_lossy(&out.0.borrow()).into_owned();
+        assert!(written.contains("\x1b[2J"), "screen cleared: {written:?}");
+    }
 
     /// Runs this test again in a child process with `D9S_PANIC_CHILD` set.
     fn child(name: &str) -> std::process::Output {
