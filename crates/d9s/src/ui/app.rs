@@ -420,8 +420,21 @@ impl App {
     }
 
     /// Start a Compose CLI command and show its output.
-    pub fn run_compose(&mut self, op: ComposeOp, project: Project) {
+    /// Run a Compose CLI command for `project`. Saved compose files (and the project folder)
+    /// that no longer exist are left out, as `docker compose` run in the folder would do,
+    /// instead of passing a `-f` that makes the whole command fail; each is noted in the output.
+    pub fn run_compose(&mut self, op: ComposeOp, mut project: Project) {
         let output = self.open_output(format!("compose {} {}", op.verb(), project.key.name));
+        let exists = self.file_exists;
+        let (kept, missing): (Vec<_>, Vec<_>) =
+            project.config_files.into_iter().partition(|f| exists(f));
+        project.config_files = kept;
+        for f in &missing {
+            self.outputs[output].push(format!("skipping missing compose file {}", f.display()));
+        }
+        if !project.working_dir.as_os_str().is_empty() && !exists(&project.working_dir) {
+            project.working_dir = Default::default();
+        }
         self.requests.push(Request::Compose {
             output,
             op,

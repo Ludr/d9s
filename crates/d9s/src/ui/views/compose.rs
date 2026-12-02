@@ -166,10 +166,9 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
         KeyCode::Char('p') => cli(app, ComposeOp::Pull),
         KeyCode::Char('b') => cli(app, ComposeOp::Build),
         KeyCode::Char('D') => {
+            // no ComposeFileMissing check: `docker compose -p NAME down` needs no compose file
             if let Err(e) = compose_ready(app) {
                 app.set_status(e, true);
-            } else if p.status == ProjectStatus::ComposeFileMissing {
-                app.set_status(format!("compose file missing: {}", first_file(&p)), true);
             } else {
                 app.mode = Mode::Dialog(
                     Dialog::confirm(
@@ -411,6 +410,89 @@ mod tests {
         assert!(
             t.contains("up (unavailable: docker compose not found on PATH)"),
             "{t}"
+        );
+    }
+
+    fn output_text(a: &App) -> String {
+        let o = a.outputs.last().expect("an output panel");
+        o.lines
+            .iter()
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Like `docker compose` run in the project folder: a saved file that was deleted since
+    /// (e.g. compose.override.yml) is left out instead of failing the whole command.
+    #[test]
+    fn compose_commands_skip_saved_files_that_no_longer_exist() {
+        let mut a = compose_app();
+        let mut c = svc("c1", "cc", "web", "running");
+        c.labels.insert(
+            L_FILES.into(),
+            "/home/me/cc/compose.yml,/gone/cc/compose.override.yml".into(),
+        );
+        a.on_update(StoreUpdate::UpsertContainer(c));
+        select(&mut a, "cc");
+        a.take_requests();
+        a.handle_key(key('p'));
+        let reqs = a.take_requests();
+        let [Request::Compose { project, .. }] = &reqs[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(
+            project.config_files,
+            [PathBuf::from("/home/me/cc/compose.yml")]
+        );
+        let out = output_text(&a);
+        assert!(
+            out.contains("skipping missing compose file /gone/cc/compose.override.yml"),
+            "{out}"
+        );
+    }
+
+    /// `docker compose -p NAME down` works without any compose file (compose finds the
+    /// project's resources by label), so D stays available when all files are gone.
+    #[test]
+    fn down_works_when_all_compose_files_are_gone() {
+        let mut a = compose_app();
+        select(&mut a, "old");
+        a.take_requests();
+        a.handle_key(key('D'));
+        assert!(
+            matches!(a.mode, Mode::Dialog(_)),
+            "dialog opens: {:?}",
+            a.status
+        );
+        a.handle_key(code(KeyCode::Down));
+        a.handle_key(code(KeyCode::Down));
+        a.handle_key(code(KeyCode::Right));
+        a.handle_key(code(KeyCode::Enter));
+        let reqs = a.take_requests();
+        let [
+            Request::Compose {
+                op: ComposeOp::Down(_),
+                project,
+                ..
+            },
+        ] = &reqs[..]
+        else {
+            panic!("{reqs:?}")
+        };
+        assert!(
+            project.config_files.is_empty(),
+            "{:?}",
+            project.config_files
+        );
+        assert_eq!(
+            project.working_dir,
+            PathBuf::new(),
+            "gone folder is not passed either"
+        );
+        let out = output_text(&a);
+        assert!(
+            out.contains("skipping missing compose file /gone/old/compose.yaml"),
+            "{out}"
         );
     }
 
