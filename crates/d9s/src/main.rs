@@ -59,11 +59,21 @@ pub struct Session {
     pub docker: bollard::Docker,
     pub cancel: CancellationToken,
     pub logs_cancel: Option<CancellationToken>,
+    /// Updates from this session's watcher only, so nothing from an old engine
+    /// arrives after a context switch.
+    pub store_rx: mpsc::UnboundedReceiver<StoreUpdate>,
 }
 
 pub struct Channels {
-    pub store_tx: mpsc::UnboundedSender<StoreUpdate>,
     pub msg_tx: mpsc::UnboundedSender<AppMsg>,
+}
+
+/// The next store update of the current session (never resolves without one).
+async fn next_update(session: &mut Option<Session>) -> Option<StoreUpdate> {
+    match session {
+        Some(s) => s.store_rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Connect to an endpoint and start watching it.
@@ -75,20 +85,21 @@ fn start_session(
     let docker =
         docker::connect::connect(&endpoint).map_err(|e| format!("{}: {e}", endpoint.describe()))?;
     let cancel = CancellationToken::new();
+    let (store_tx, store_rx) = mpsc::unbounded_channel();
     let wcfg = WatcherConfig {
         resync: Duration::from_secs(cfg.resync_seconds.max(1)),
         ..Default::default()
     };
     tokio::spawn(run_watcher(
         BollardApi(docker.clone()),
-        ch.store_tx.clone(),
+        store_tx,
         wcfg,
         cancel.child_token(),
     ));
-    let (d, tx) = (docker.clone(), ch.msg_tx.clone());
+    let (d, tx, host) = (docker.clone(), ch.msg_tx.clone(), endpoint.host.clone());
     tokio::spawn(async move {
         if let Ok(v) = d.version().await {
-            let _ = tx.send(AppMsg::EngineVersion(v.version.unwrap_or_default()));
+            let _ = tx.send(AppMsg::EngineVersion(host, v.version.unwrap_or_default()));
         }
     });
     tracing::info!("connected: {}", endpoint.describe());
@@ -97,6 +108,7 @@ fn start_session(
         docker,
         cancel,
         logs_cancel: None,
+        store_rx,
     })
 }
 
@@ -142,7 +154,9 @@ fn handle_request(
     }
     let Some(s) = session else { return };
     match r {
-        Request::SaveRemembered(..) => unreachable!("handled above"),
+        Request::SaveRemembered(..) | Request::ListContexts => {
+            unreachable!("handled by the caller")
+        }
         Request::Pull { output, image } => {
             docker::actions::spawn_pull(image, &s.endpoint, output, ch.msg_tx.clone())
         }
@@ -198,14 +212,39 @@ fn handle_request(
     }
 }
 
+/// Session-only context switch: connect to the new engine first, and only then drop the
+/// old session, so a failed switch leaves everything as it was. Never writes the Docker config.
+fn switch_context(
+    name: &str,
+    input: &ResolveInput,
+    ch: &Channels,
+    config: &config::Config,
+    session: &mut Option<Session>,
+    app: &mut App,
+) {
+    let ep = match ui::views::contexts::switch_endpoint(input, name) {
+        Ok(ep) => ep,
+        Err(e) => return app.set_status(e, true),
+    };
+    let (context, host) = (ep.context.clone(), ep.host.clone());
+    match start_session(ep, ch, config) {
+        Ok(new) => {
+            if let Some(old) = session.replace(new) {
+                old.cancel.cancel();
+            }
+            app.on_switched(context, host);
+        }
+        Err(e) => app.set_status(format!("cannot switch to {name}: {e}"), true),
+    }
+}
+
 async fn run(
     term: &mut ui::terminal::Term,
     args: &cli::Args,
     config: config::Config,
 ) -> anyhow::Result<()> {
-    let (store_tx, mut store_rx) = mpsc::unbounded_channel();
     let (msg_tx, mut msg_rx) = mpsc::unbounded_channel();
-    let ch = Channels { store_tx, msg_tx };
+    let ch = Channels { msg_tx };
     let mut app = App::new(&config);
     let remembered_path = store::remembered::Remembered::default_path();
     app.remembered = store::remembered::Remembered::load(&remembered_path);
@@ -246,6 +285,11 @@ async fn run(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         for r in app.take_requests() {
+            if r == Request::ListContexts {
+                let list = docker::endpoint::list_contexts(&input).map_err(|e| e.to_string());
+                app.on_msg(AppMsg::Contexts(list));
+                continue;
+            }
             handle_request(r, session.as_mut(), compose.as_ref(), &ch);
         }
         if app.dirty {
@@ -272,7 +316,9 @@ async fn run(
                             }
                             None => app.set_status("not connected to a Docker engine", true),
                         },
-                        other => tracing::debug!("effect not wired yet: {other:?}"),
+                        Effect::SwitchContext(name) => {
+                            switch_context(&name, &input, &ch, &config, &mut session, &mut app);
+                        }
                     }
                 }
                 Some(Ok(Event::Resize(..))) => app.dirty = true,
@@ -280,10 +326,12 @@ async fn run(
                 Some(Err(e)) => return Err(e.into()),
                 None => break,
             },
-            Some(u) = store_rx.recv() => {
+            Some(u) = next_update(&mut session) => {
                 app.on_update(u);
-                while let Ok(u) = store_rx.try_recv() {
-                    app.on_update(u);
+                if let Some(s) = session.as_mut() {
+                    while let Ok(u) = s.store_rx.try_recv() {
+                        app.on_update(u);
+                    }
                 }
             }
             Some(m) = msg_rx.recv() => {

@@ -1,6 +1,7 @@
 pub mod compose;
 pub mod container_detail;
 pub mod containers;
+pub mod contexts;
 pub mod dialog;
 pub mod help;
 pub mod images;
@@ -12,7 +13,7 @@ pub mod volumes;
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
@@ -23,19 +24,14 @@ use crate::ui::app::{
 use crate::ui::table::ListSpec;
 
 /// The rows and columns of a list view (unfiltered).
-pub fn list_spec(_app: &App, kind: &ViewKind) -> ListSpec {
-    let (headers, widths): (Vec<&'static str>, Vec<Constraint>) = match kind {
-        ViewKind::Containers { project } => return containers::spec(_app, project.as_ref()),
-        ViewKind::Compose => return compose::spec(_app),
-        ViewKind::Images => return images::spec(_app),
-        ViewKind::Volumes => return volumes::spec(_app),
-        ViewKind::Networks => return networks::spec(_app),
-        ViewKind::Contexts => (vec!["NAME"], vec![Constraint::Fill(1)]),
-    };
-    ListSpec {
-        headers,
-        widths,
-        rows: vec![],
+pub fn list_spec(app: &App, kind: &ViewKind) -> ListSpec {
+    match kind {
+        ViewKind::Containers { project } => containers::spec(app, project.as_ref()),
+        ViewKind::Compose => compose::spec(app),
+        ViewKind::Images => images::spec(app),
+        ViewKind::Volumes => volumes::spec(app),
+        ViewKind::Networks => networks::spec(app),
+        ViewKind::Contexts => contexts::spec(app),
     }
 }
 
@@ -45,6 +41,7 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
         Screen::List(ViewKind::Containers { .. }) => containers::on_key(app, k),
         Screen::List(ViewKind::Compose) => compose::on_key(app, k),
         Screen::List(ViewKind::Images) => images::on_key(app, k),
+        Screen::List(ViewKind::Contexts) => contexts::on_key(app, k),
         Screen::List(ViewKind::Volumes) => volumes::on_key(app, k),
         Screen::List(ViewKind::Networks) => networks::on_key(app, k),
         Screen::ContainerDetail { id, raw } => match k.code {

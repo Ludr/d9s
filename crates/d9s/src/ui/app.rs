@@ -157,6 +157,8 @@ pub enum Request {
         output: usize,
         image: String,
     },
+    /// Re-read the Docker contexts (each time the contexts view opens).
+    ListContexts,
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -189,7 +191,8 @@ pub enum AppMsg {
         text: String,
         error: bool,
     },
-    EngineVersion(String),
+    /// (host, version): ignored if the session has moved to another host since.
+    EngineVersion(String, String),
     Action(crate::docker::actions::ActionResult),
     Detail(DetailKey, DetailResult),
     Log(u64, LogLine),
@@ -202,6 +205,7 @@ pub enum AppMsg {
     ComposeDetected(Result<d9s_compose::Compose, String>),
     Output(usize, String),
     OutputDone(usize, Result<(), String>),
+    Contexts(Result<Vec<crate::docker::endpoint::ContextInfo>, String>),
 }
 
 pub fn unix_now() -> i64 {
@@ -240,6 +244,7 @@ pub struct App {
     /// Used to mark remembered projects whose compose file is gone (stubbed in tests).
     pub file_exists: fn(&Path) -> bool,
     pub outputs: Vec<OutputPanel>,
+    pub contexts: Vec<crate::docker::endpoint::ContextInfo>,
 }
 
 impl App {
@@ -270,7 +275,16 @@ impl App {
             last_save: None,
             file_exists: |p| p.exists(),
             outputs: Vec::new(),
+            contexts: Vec::new(),
         }
+        .with_initial_requests()
+    }
+
+    fn with_initial_requests(mut self) -> Self {
+        if self.current_view() == Some(&ViewKind::Contexts) {
+            self.requests.push(Request::ListContexts);
+        }
+        self
     }
 
     pub fn screen(&self) -> &Screen {
@@ -420,12 +434,32 @@ impl App {
         }
     }
 
+    /// A new session is connected: drop everything from the old engine.
+    pub fn on_switched(&mut self, context: Option<String>, host: String) {
+        self.store.apply(StoreUpdate::Clear);
+        let name = context.clone().unwrap_or_else(|| host.clone());
+        self.engine = EngineInfo {
+            context,
+            host,
+            version: None,
+        };
+        let start = ViewKind::from_name(&self.config.default_view)
+            .unwrap_or(ViewKind::Containers { project: None });
+        self.goto(start);
+        self.filters.clear();
+        self.selected.clear();
+        self.set_status(format!("switched to {name}"), false);
+    }
+
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
     }
 
     /// Replace the whole stack with one list view (`:` commands, context switch).
     pub fn goto(&mut self, v: ViewKind) {
+        if v == ViewKind::Contexts {
+            self.requests.push(Request::ListContexts);
+        }
         self.nav = vec![Screen::List(v)];
         self.close_logs_if_unused();
         self.details.clear();
@@ -539,6 +573,11 @@ impl App {
                     Err(e) => ComposeAvail::Unavailable(e),
                 };
             }
+            AppMsg::Contexts(Ok(c)) => {
+                self.contexts = c;
+                self.dirty = true;
+            }
+            AppMsg::Contexts(Err(e)) => self.set_status(format!("reading contexts: {e}"), true),
             AppMsg::Output(i, line) => {
                 if let Some(p) = self.outputs.get_mut(i) {
                     p.push(line);
@@ -559,7 +598,8 @@ impl App {
                     self.dirty = true;
                 }
             }
-            AppMsg::EngineVersion(v) => {
+            AppMsg::EngineVersion(host, _) if host != self.engine.host => {}
+            AppMsg::EngineVersion(_, v) => {
                 self.engine.version = Some(v);
                 self.dirty = true;
             }
