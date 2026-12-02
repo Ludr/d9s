@@ -376,6 +376,8 @@ mod tests {
         select(&mut a, "shop");
         a.take_requests();
         a.handle_key(key('d'));
+        a.handle_key(code(KeyCode::Up));
+        a.handle_key(code(KeyCode::Up)); // Cancel → volumes box
         a.handle_key(key(' '));
         a.handle_key(code(KeyCode::Down));
         a.handle_key(key(' '));

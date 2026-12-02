@@ -348,7 +348,7 @@ mod tests {
         assert!(body.contains("stopped containers: 2"), "{body}");
         assert!(body.contains("volumes: kept"), "{body}");
         // toggling the volumes box recomputes the preview
-        a.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        a.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)); // Cancel → volumes box
         a.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
         let Mode::Dialog(d) = &a.mode else { panic!() };
         assert!(

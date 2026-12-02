@@ -70,12 +70,8 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
     Some(match k.code {
         KeyCode::Char('d') if ctrl => {
             let mut d = Dialog::confirm(
-                format!(" Delete container {} ", c.name),
-                vec![format!(
-                    "Remove container {} ({})?",
-                    c.name,
-                    &c.id[..c.id.len().min(12)]
-                )],
+                "Delete container",
+                vec![format!("Delete container {}?", c.name)],
                 DialogAction::RemoveContainer { id },
             );
             if running {
@@ -379,15 +375,28 @@ mod tests {
     }
 
     #[test]
+    fn delete_dialog_names_the_container_only_in_the_question() {
+        let id = format!("{:064x}", 7);
+        let mut a = app_with(vec![row(&id, "web", "exited", "Exited (0)")]);
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        let Mode::Dialog(d) = &a.mode else {
+            panic!("no dialog")
+        };
+        assert_eq!(d.title, "Delete container");
+        assert_eq!(d.body, vec!["Delete container web?".to_string()]);
+    }
+
+    #[test]
     fn dialog_yes_dispatches_remove_with_force_when_checked() {
         let mut a = app_with(vec![row("1", "web", "running", "Up")]);
         a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
         assert!(
             matches!(&a.mode, Mode::Dialog(Dialog { checkboxes, .. }) if checkboxes.len() == 1)
         );
-        a.handle_key(key(' ')); // check "force"
-        a.handle_key(code(KeyCode::Down)); // to buttons
-        a.handle_key(code(KeyCode::Right)); // Yes
+        a.handle_key(code(KeyCode::Up)); // from Cancel to "force"
+        a.handle_key(key(' ')); // check it
+        a.handle_key(code(KeyCode::Down)); // back to the buttons
+        a.handle_key(code(KeyCode::Right)); // OK
         assert_eq!(
             a.handle_key(code(KeyCode::Enter)),
             Effect::Dispatch(Action::RemoveContainer {

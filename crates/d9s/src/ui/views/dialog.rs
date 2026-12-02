@@ -40,7 +40,7 @@ pub enum DialogOutcome {
     Confirmed,
 }
 
-/// A confirmation dialog. It defaults to "No".
+/// A confirmation dialog. It opens with "Cancel" focused; checkboxes are above it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dialog {
     pub title: String,
@@ -66,7 +66,7 @@ impl Dialog {
 
     pub fn with_checkbox(mut self, label: impl Into<String>) -> Self {
         self.checkboxes.push((label.into(), false));
-        self.focus = 0;
+        self.focus = self.checkboxes.len(); // stay on the buttons
         self
     }
 
@@ -148,13 +148,13 @@ impl Dialog {
             )
         };
         lines.push(Line::from(vec![
-            btn("No", !self.focused_yes),
+            btn("Cancel", !self.focused_yes),
             Span::raw("   "),
-            btn("Yes", self.focused_yes),
+            btn("OK", self.focused_yes),
         ]));
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(self.title.as_str())
+            .title(Line::from(format!(" {} ", self.title.trim())).centered())
             .border_style(Style::new().red());
         f.render_widget(
             Paragraph::new(lines)
@@ -172,6 +172,51 @@ mod tests {
 
     fn k(c: KeyCode) -> KeyEvent {
         KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn rendered(d: &Dialog, w: u16, h: u16) -> Vec<String> {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        t.draw(|f| d.render(f, f.area())).unwrap();
+        let b = t.backend().buffer().clone();
+        (0..h)
+            .map(|y| (0..w).map(|x| b[(x, y)].symbol().to_string()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn opens_on_cancel_even_with_checkboxes() {
+        let mut d =
+            Dialog::confirm("Delete image", vec![], DialogAction::None).with_checkbox("force");
+        assert_eq!(d.handle_key(k(KeyCode::Enter)), DialogOutcome::Cancelled);
+        assert!(!d.checked(0), "enter didn't toggle the checkbox");
+    }
+
+    #[test]
+    fn buttons_are_cancel_and_ok_and_title_is_centered() {
+        let d = Dialog::confirm(
+            "Delete image",
+            vec!["Delete image x?".into()],
+            DialogAction::None,
+        );
+        let lines = rendered(&d, 50, 12);
+        let all = lines.join("\n");
+        assert!(all.contains(" Cancel ") && all.contains(" OK "), "{all}");
+        assert!(!all.contains(" No ") && !all.contains(" Yes "), "{all}");
+        let top = lines
+            .iter()
+            .find(|l| l.contains("Delete image"))
+            .expect("title row");
+        let c: Vec<char> = top.chars().collect();
+        let start = c.iter().position(|&x| x == '┌').unwrap();
+        let end = c.iter().rposition(|&x| x == '┐').unwrap();
+        let title: Vec<char> = " Delete image ".chars().collect();
+        let ts = c
+            .windows(title.len())
+            .position(|w| w == title)
+            .expect("title padded");
+        let left = ts - start;
+        let right = end - (ts + title.len());
+        assert!(left.abs_diff(right) <= 1, "centered: {top:?}");
     }
 
     #[test]
@@ -192,13 +237,14 @@ mod tests {
         let mut d = Dialog::confirm("Down", vec![], DialogAction::None)
             .with_checkbox("remove volumes (-v)");
         assert!(!d.checked(0));
+        d.handle_key(k(KeyCode::Up));
         d.handle_key(k(KeyCode::Char(' ')));
         assert!(d.checked(0));
         d.handle_key(k(KeyCode::Down));
         assert_eq!(
             d.handle_key(k(KeyCode::Enter)),
             DialogOutcome::Cancelled,
-            "buttons still default to No"
+            "buttons still default to Cancel"
         );
     }
 }
