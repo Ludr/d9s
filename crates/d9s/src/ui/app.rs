@@ -159,11 +159,19 @@ pub fn detail_key(s: &Screen) -> Option<DetailKey> {
 /// Messages from background tasks other than store updates.
 #[derive(Debug)]
 pub enum AppMsg {
-    Status { text: String, error: bool },
+    Status {
+        text: String,
+        error: bool,
+    },
     EngineVersion(String),
     Action(crate::docker::actions::ActionResult),
     Detail(DetailKey, DetailResult),
     Log(u64, LogLine),
+    /// Result of probing for a shell; handled by the main loop (it owns the terminal).
+    ShellPicked {
+        id: String,
+        shell: Result<String, String>,
+    },
 }
 
 pub fn unix_now() -> i64 {
@@ -403,6 +411,8 @@ impl App {
                 }
             }
             AppMsg::Log(g, l) => self.on_log(g, l),
+            AppMsg::ShellPicked { shell: Err(e), .. } => self.set_status(e, true),
+            AppMsg::ShellPicked { shell: Ok(_), .. } => {}
             AppMsg::EngineVersion(v) => {
                 self.engine.version = Some(v);
                 self.dirty = true;

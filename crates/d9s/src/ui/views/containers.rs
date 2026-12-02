@@ -222,6 +222,18 @@ mod tests {
     }
 
     #[test]
+    fn s_opens_shell_only_when_running() {
+        let mut a = app_with(vec![
+            row("1", "a-web", "running", "Up"),
+            row("2", "b-old", "exited", "Exited (0)"),
+        ]);
+        assert_eq!(a.handle_key(key('s')), Effect::OpenShell("1".into()));
+        a.handle_key(key('j'));
+        assert_eq!(a.handle_key(key('s')), Effect::None);
+        assert!(a.status.as_ref().unwrap().text.contains("is not running"));
+    }
+
+    #[test]
     fn keys_on_empty_list_do_nothing() {
         let mut a = app_with(vec![]);
         assert_eq!(a.handle_key(key('r')), Effect::None);

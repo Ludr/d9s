@@ -100,6 +100,32 @@ fn start_session(
     })
 }
 
+fn spawn_shell_probe(
+    docker: bollard::Docker,
+    id: String,
+    cfg: &config::Config,
+    tx: mpsc::UnboundedSender<AppMsg>,
+) {
+    let cfg = cfg.clone();
+    tokio::spawn(async move {
+        let windows = docker
+            .inspect_container(
+                &id,
+                None::<bollard::query_parameters::InspectContainerOptions>,
+            )
+            .await
+            .ok()
+            .and_then(|c| c.platform)
+            .is_some_and(|p| p.eq_ignore_ascii_case("windows"));
+        let cands = docker::shell::candidates(&cfg, windows);
+        let shell =
+            docker::shell::pick_shell(&docker::shell::BollardProber(docker.clone()), &id, &cands)
+                .await
+                .ok_or_else(|| docker::shell::no_shell_message(&cands));
+        let _ = tx.send(AppMsg::ShellPicked { id, shell });
+    });
+}
+
 fn handle_request(r: Request, session: Option<&mut Session>, ch: &Channels) {
     let Some(s) = session else { return };
     match r {
@@ -189,6 +215,13 @@ async fn run(
                             }
                             None => app.set_status("not connected to a Docker engine", true),
                         },
+                        Effect::OpenShell(id) => match &session {
+                            Some(s) => {
+                                app.set_status("looking for a shell…", false);
+                                spawn_shell_probe(s.docker.clone(), id, &config, ch.msg_tx.clone());
+                            }
+                            None => app.set_status("not connected to a Docker engine", true),
+                        },
                         other => tracing::debug!("effect not wired yet: {other:?}"),
                     }
                 }
@@ -203,7 +236,22 @@ async fn run(
                     app.on_update(u);
                 }
             }
-            Some(m) = msg_rx.recv() => app.on_msg(m),
+            Some(m) = msg_rx.recv() => {
+                if let (AppMsg::ShellPicked { id, shell: Ok(sh) }, Some(s)) = (&m, &session) {
+                    drop(events);
+                    ui::terminal::leave_for_shell()?;
+                    let r = docker::shell::run_interactive(&s.docker, id, sh).await;
+                    ui::terminal::back_from_shell(term)?;
+                    events = EventStream::new();
+                    app.status = None;
+                    if let Err(e) = r {
+                        app.set_status(format!("shell: {e}"), true);
+                    }
+                    app.dirty = true;
+                } else {
+                    app.on_msg(m);
+                }
+            }
             _ = tick.tick() => app.on_tick(),
         }
     }

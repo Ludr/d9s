@@ -40,6 +40,19 @@ pub fn install_panic_hook() {
     }));
 }
 
+/// Leave the alternate screen for an interactive shell; raw mode stays on so keys pass through.
+pub fn leave_for_shell() -> io::Result<()> {
+    execute!(io::stdout(), LeaveAlternateScreen, Show)
+}
+
+/// Return from a shell to the TUI.
+pub fn back_from_shell(term: &mut Term) -> io::Result<()> {
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    term.hide_cursor()?;
+    term.clear()
+}
+
 /// Hand the terminal to `f` (e.g. an interactive shell), then take it back.
 pub fn suspend<T>(term: &mut Term, f: impl FnOnce() -> T) -> io::Result<T> {
     restore()?;
