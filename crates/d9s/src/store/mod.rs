@@ -1,3 +1,6 @@
+pub mod compose;
+pub mod remembered;
+
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Default)]
