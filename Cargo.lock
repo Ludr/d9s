@@ -247,6 +247,7 @@ dependencies = [
  "dirs",
  "futures",
  "hex",
+ "indexmap",
  "serde",
  "serde_json",
  "sha2",
