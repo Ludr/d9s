@@ -1,0 +1,539 @@
+//! The Compose view: projects derived from labels plus remembered ones.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Constraint;
+use ratatui::style::{Color, Style};
+
+use crate::docker::actions::{Action, ComposeOp};
+use crate::store::compose::{Project, ProjectStatus};
+use crate::ui::app::{
+    App, ComposeAvail, Dialog, DialogAction, Effect, LogTarget, Mode, Screen, ViewKind,
+};
+use crate::ui::table::{ListRow, ListSpec};
+
+pub fn status_text(s: &ProjectStatus) -> String {
+    match s {
+        ProjectStatus::Running { running, total } => format!("running {running}/{total}"),
+        ProjectStatus::Down => "down".into(),
+        ProjectStatus::ComposeFileMissing => "compose file missing".into(),
+    }
+}
+
+/// Config files, shown relative to the working directory when inside it.
+fn files_text(p: &Project) -> String {
+    p.config_files
+        .iter()
+        .map(|f| {
+            f.strip_prefix(&p.working_dir)
+                .unwrap_or(f)
+                .display()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn spec(app: &App) -> ListSpec {
+    let rows = app
+        .projects()
+        .into_iter()
+        .map(|p| {
+            let style = match p.status {
+                ProjectStatus::Running { running, total } if running == total => {
+                    Style::new().fg(Color::Green)
+                }
+                ProjectStatus::Running { .. } => Style::new().fg(Color::Yellow),
+                ProjectStatus::Down => Style::new().fg(Color::DarkGray),
+                ProjectStatus::ComposeFileMissing => Style::new().fg(Color::Red),
+            };
+            ListRow {
+                id: p.key.name.clone(),
+                cells: vec![
+                    p.key.name.clone(),
+                    status_text(&p.status),
+                    p.services.iter().cloned().collect::<Vec<_>>().join(", "),
+                    files_text(&p),
+                    p.working_dir.display().to_string(),
+                ],
+                style,
+            }
+        })
+        .collect();
+    ListSpec {
+        headers: vec!["NAME", "STATUS", "SERVICES", "CONFIG FILES", "WORKING DIR"],
+        widths: vec![
+            Constraint::Fill(2),
+            Constraint::Length(21),
+            Constraint::Fill(3),
+            Constraint::Fill(2),
+            Constraint::Fill(3),
+        ],
+        rows,
+    }
+}
+
+/// `Err(status message)` if the Compose CLI can't run.
+fn compose_ready(app: &App) -> Result<(), String> {
+    match &app.compose {
+        ComposeAvail::Ready => Ok(()),
+        ComposeAvail::Detecting => Err("still looking for docker compose…".into()),
+        ComposeAvail::Unavailable(e) => Err(e.clone()),
+    }
+}
+
+fn first_file(p: &Project) -> String {
+    p.config_files
+        .first()
+        .map(|f| f.display().to_string())
+        .unwrap_or_else(|| p.working_dir.display().to_string())
+}
+
+pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
+    let name = app.selected_id()?;
+    let p = app.project(&name)?;
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let cli = |app: &mut App, op: ComposeOp| {
+        match compose_ready(app) {
+            Err(e) => app.set_status(e, true),
+            Ok(()) if p.status == ProjectStatus::ComposeFileMissing => {
+                app.set_status(format!("compose file missing: {}", first_file(&p)), true)
+            }
+            Ok(()) => app.run_compose(op, p.clone()),
+        }
+        Some(Effect::None)
+    };
+    match k.code {
+        KeyCode::Char('d') if ctrl => {
+            if p.status == ProjectStatus::Down || p.status == ProjectStatus::ComposeFileMissing {
+                app.mode = Mode::Dialog(Dialog::confirm(
+                    "Forget project",
+                    vec![
+                        format!("Forget {}?", p.key.name),
+                        "It is removed from this list until its containers exist again.".into(),
+                        "Nothing is deleted.".into(),
+                    ],
+                    DialogAction::ForgetProject(p.key.clone()),
+                ));
+            } else {
+                app.set_status(
+                    "only down projects can be forgotten (use D to bring it down)",
+                    true,
+                );
+            }
+            Some(Effect::None)
+        }
+        _ if ctrl => None,
+        KeyCode::Enter => {
+            app.push(Screen::List(ViewKind::Containers {
+                project: Some(p.key),
+            }));
+            Some(Effect::None)
+        }
+        KeyCode::Char('l') => {
+            if p.container_ids.is_empty() {
+                app.set_status(format!("{} has no containers", p.key.name), true);
+            } else {
+                app.push(Screen::Logs(LogTarget::Project(p.key)));
+            }
+            Some(Effect::None)
+        }
+        KeyCode::Char('r') | KeyCode::Char('x') if p.container_ids.is_empty() => {
+            app.set_status(
+                format!("{} has no containers (use u to bring it up)", p.key.name),
+                true,
+            );
+            Some(Effect::None)
+        }
+        KeyCode::Char('r') => Some(Effect::Dispatch(Action::ProjectRestart {
+            name: p.key.name,
+            ids: p.container_ids,
+        })),
+        KeyCode::Char('x') => {
+            let any_stopped = p.container_ids.iter().any(|id| {
+                app.store
+                    .containers
+                    .get(id)
+                    .is_none_or(|c| c.state != "running")
+            });
+            let (name, ids) = (p.key.name, p.container_ids);
+            Some(Effect::Dispatch(if any_stopped {
+                Action::ProjectStart { name, ids }
+            } else {
+                Action::ProjectStop { name, ids }
+            }))
+        }
+        KeyCode::Char('u') => cli(app, ComposeOp::Up),
+        KeyCode::Char('p') => cli(app, ComposeOp::Pull),
+        KeyCode::Char('b') => cli(app, ComposeOp::Build),
+        KeyCode::Char('D') => {
+            if let Err(e) = compose_ready(app) {
+                app.set_status(e, true);
+            } else if p.status == ProjectStatus::ComposeFileMissing {
+                app.set_status(format!("compose file missing: {}", first_file(&p)), true);
+            } else {
+                app.mode = Mode::Dialog(
+                    Dialog::confirm(
+                        "Compose down",
+                        vec![format!(
+                            "Stop and remove the containers and networks of {}?",
+                            p.key.name
+                        )],
+                        DialogAction::ComposeDown(Box::new(p)),
+                    )
+                    .with_checkbox("remove volumes (-v)")
+                    .with_checkbox("remove images (--rmi local)"),
+                );
+            }
+            Some(Effect::None)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::Config;
+    use crate::docker::actions::{Action, ComposeOp};
+    use crate::store::compose::{
+        L_FILES, L_PROJECT, L_SERVICE, L_WORKDIR, Project, ProjectKey, ProjectStatus,
+    };
+    use crate::store::{ContainerRow, StoreUpdate};
+    use crate::ui::app::{App, ComposeAvail, Effect, Mode, Request, Screen, ViewKind};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use d9s_compose::{DownOptions, Rmi};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
+
+    const EP: &str = "unix:///test.sock";
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+    fn code(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn svc(id: &str, project: &str, service: &str, state: &str) -> ContainerRow {
+        ContainerRow {
+            id: id.into(),
+            name: format!("{project}-{service}-1"),
+            state: state.into(),
+            labels: BTreeMap::from([
+                (L_PROJECT.to_string(), project.to_string()),
+                (L_SERVICE.to_string(), service.to_string()),
+                (L_WORKDIR.to_string(), format!("/home/me/{project}")),
+                (
+                    L_FILES.to_string(),
+                    format!("/home/me/{project}/compose.yaml"),
+                ),
+            ]),
+            ..Default::default()
+        }
+    }
+
+    fn remember(a: &mut App, name: &str, dir: &str) {
+        let p = Project {
+            key: ProjectKey {
+                endpoint: EP.into(),
+                name: name.into(),
+            },
+            working_dir: PathBuf::from(dir),
+            config_files: vec![PathBuf::from(format!("{dir}/compose.yaml"))],
+            services: BTreeSet::new(),
+            container_ids: vec!["gone".into()],
+            status: ProjectStatus::Down,
+        };
+        a.remembered.observe(&[p], 0);
+    }
+
+    fn not_gone(p: &Path) -> bool {
+        !p.starts_with("/gone")
+    }
+
+    /// shop: running 2/3, blog: down (remembered), old: compose file missing (remembered).
+    fn compose_app() -> App {
+        let mut a = App::new(&Config::default());
+        a.engine.host = EP.into();
+        a.file_exists = not_gone;
+        a.compose = ComposeAvail::Ready;
+        remember(&mut a, "blog", "/home/me/blog");
+        remember(&mut a, "old", "/gone/old");
+        a.on_update(StoreUpdate::ReplaceContainers(vec![
+            svc("s1", "shop", "web", "running"),
+            svc("s2", "shop", "db", "running"),
+            svc("s3", "shop", "worker", "exited"),
+        ]));
+        a.goto(ViewKind::Compose);
+        a
+    }
+
+    fn select(a: &mut App, name: &str) {
+        let i = a
+            .visible_rows(&ViewKind::Compose)
+            .iter()
+            .position(|r| r.id == name)
+            .unwrap();
+        a.selected.insert(ViewKind::Compose, i);
+    }
+
+    fn shop_key() -> ProjectKey {
+        ProjectKey {
+            endpoint: EP.into(),
+            name: "shop".into(),
+        }
+    }
+
+    /// Move focus past the checkboxes to the buttons, pick "Yes", confirm.
+    fn confirm_dialog(a: &mut App) -> Effect {
+        let Mode::Dialog(d) = &a.mode else {
+            panic!("no dialog: {:?}", a.mode)
+        };
+        for _ in 0..d.checkboxes.len() {
+            a.handle_key(code(KeyCode::Down));
+        }
+        a.handle_key(code(KeyCode::Right));
+        a.handle_key(code(KeyCode::Enter))
+    }
+
+    #[test]
+    fn compose_view_snapshot() {
+        let mut a = compose_app();
+        insta::assert_snapshot!(crate::ui::testing::render_to_string(&mut a, 120, 8));
+    }
+
+    #[test]
+    fn down_dialog_defaults() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        a.take_requests();
+        a.handle_key(key('D'));
+        let Mode::Dialog(d) = &a.mode else {
+            panic!("no dialog")
+        };
+        assert_eq!(
+            d.checkboxes,
+            vec![
+                ("remove volumes (-v)".to_string(), false),
+                ("remove images (--rmi local)".to_string(), false)
+            ]
+        );
+        confirm_dialog(&mut a);
+        let reqs = a.take_requests();
+        let [
+            Request::Compose {
+                output,
+                op: ComposeOp::Down(opts),
+                project,
+            },
+        ] = &reqs[..]
+        else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(
+            opts,
+            &DownOptions {
+                volumes: false,
+                remove_orphans: true,
+                rmi: Rmi::None,
+                timeout: None
+            }
+        );
+        assert_eq!(project.key, shop_key());
+        assert_eq!(a.screen(), &Screen::Output(*output));
+    }
+
+    #[test]
+    fn down_dialog_checkboxes_map_to_flags() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        a.take_requests();
+        a.handle_key(key('D'));
+        a.handle_key(key(' '));
+        a.handle_key(code(KeyCode::Down));
+        a.handle_key(key(' '));
+        a.handle_key(code(KeyCode::Down));
+        a.handle_key(code(KeyCode::Right));
+        a.handle_key(code(KeyCode::Enter));
+        let reqs = a.take_requests();
+        let [
+            Request::Compose {
+                op: ComposeOp::Down(opts),
+                ..
+            },
+        ] = &reqs[..]
+        else {
+            panic!("{reqs:?}")
+        };
+        assert!(opts.volumes && opts.remove_orphans);
+        assert_eq!(opts.rmi, Rmi::Local);
+    }
+
+    #[test]
+    fn cli_keys_disabled_without_compose() {
+        let mut a = compose_app();
+        a.compose = ComposeAvail::Unavailable("docker compose not found on PATH".into());
+        select(&mut a, "shop");
+        a.take_requests();
+        for c in ['u', 'D', 'p', 'b'] {
+            a.status = None;
+            assert_eq!(a.handle_key(key(c)), Effect::None);
+            assert_eq!(
+                a.status.as_ref().map(|s| s.text.as_str()),
+                Some("docker compose not found on PATH"),
+                "key {c}"
+            );
+            assert_eq!(a.mode, Mode::Normal, "key {c}");
+        }
+        assert!(a.take_requests().is_empty());
+        a.push(Screen::Help);
+        let t = crate::ui::testing::render_to_string(&mut a, 120, 30);
+        assert!(
+            t.contains("up (unavailable: docker compose not found on PATH)"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn u_disabled_when_file_missing() {
+        let mut a = compose_app();
+        select(&mut a, "old");
+        a.take_requests();
+        a.handle_key(key('u'));
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "compose file missing: /gone/old/compose.yaml"
+        );
+        assert!(a.take_requests().is_empty());
+    }
+
+    #[test]
+    fn u_on_down_project_runs_up_detached() {
+        let mut a = compose_app();
+        select(&mut a, "blog");
+        a.take_requests();
+        a.handle_key(key('u'));
+        let reqs = a.take_requests();
+        assert!(
+            matches!(&reqs[..], [Request::Compose { op: ComposeOp::Up, project, .. }] if project.key.name == "blog"),
+            "{reqs:?}"
+        );
+        assert!(matches!(a.screen(), Screen::Output(_)));
+    }
+
+    #[test]
+    fn enter_opens_filtered_containers() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        a.handle_key(code(KeyCode::Enter));
+        assert_eq!(
+            a.screen(),
+            &Screen::List(ViewKind::Containers {
+                project: Some(shop_key())
+            })
+        );
+        assert_eq!(
+            a.visible_rows(&ViewKind::Containers {
+                project: Some(shop_key())
+            })
+            .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn l_opens_project_logs() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        a.take_requests();
+        a.handle_key(key('l'));
+        let reqs = a.take_requests();
+        let [Request::StartLogs { ids, .. }] = &reqs[..] else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn x_starts_all_when_any_stopped() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        match a.handle_key(key('x')) {
+            Effect::Dispatch(Action::ProjectStart { name, ids }) => {
+                assert_eq!(name, "shop");
+                assert_eq!(ids.len(), 3);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ctrl_d_on_down_project_forgets() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(a.mode, Mode::Normal, "running projects can't be forgotten");
+        assert!(
+            a.status
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("only down projects")
+        );
+        select(&mut a, "blog");
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        confirm_dialog(&mut a);
+        assert!(!a.projects().iter().any(|p| p.key.name == "blog"));
+        assert!(a.projects().iter().any(|p| p.key.name == "old"));
+    }
+
+    #[test]
+    fn output_streams_and_reports_completion_after_esc() {
+        let mut a = compose_app();
+        select(&mut a, "blog");
+        a.handle_key(key('u'));
+        let Screen::Output(i) = a.screen().clone() else {
+            panic!()
+        };
+        a.on_msg(crate::ui::app::AppMsg::Output(
+            i,
+            "Container blog-web-1 Started".into(),
+        ));
+        let t = crate::ui::testing::render_to_string(&mut a, 100, 10);
+        assert!(t.contains("Container blog-web-1 Started"), "{t}");
+        a.handle_key(code(KeyCode::Esc));
+        assert_eq!(a.screen(), &Screen::List(ViewKind::Compose));
+        a.on_msg(crate::ui::app::AppMsg::OutputDone(i, Ok(())));
+        assert!(
+            a.status
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("compose up blog: done"),
+            "{:?}",
+            a.status
+        );
+        assert_eq!(a.outputs[i].ok, Some(true));
+    }
+
+    #[test]
+    fn remembered_saved_throttled() {
+        let mut a = compose_app();
+        a.remembered_path = Some(PathBuf::from("/tmp/never-written.json"));
+        a.take_requests();
+        a.on_update(StoreUpdate::UpsertContainer(svc(
+            "n1", "new1", "web", "running",
+        )));
+        let saves = |a: &mut App| {
+            a.take_requests()
+                .into_iter()
+                .filter(|r| matches!(r, Request::SaveRemembered(..)))
+                .count()
+        };
+        assert_eq!(saves(&mut a), 1);
+        a.on_update(StoreUpdate::UpsertContainer(svc(
+            "n2", "new2", "web", "running",
+        )));
+        a.on_tick();
+        assert_eq!(saves(&mut a), 0, "second save within 5s is deferred");
+    }
+}

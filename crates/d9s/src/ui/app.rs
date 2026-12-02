@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -10,17 +11,30 @@ use ratatui::widgets::Paragraph;
 
 use crate::config::Config;
 use crate::docker::actions::Action;
-use crate::store::compose::{L_PROJECT, L_SERVICE, ProjectKey};
+use crate::docker::actions::ComposeOp;
+use crate::store::compose::{L_PROJECT, L_SERVICE, Project, ProjectKey, derive_projects};
+use crate::store::remembered::Remembered;
 use crate::store::{ConnState, Kind, Store, StoreUpdate};
 use crate::ui::command::{Command, completions, parse_command};
 use crate::ui::keys;
 use crate::ui::table::{ListRow, filter_rows, render_table};
 pub use crate::ui::views::dialog::{Dialog, DialogAction, DialogOutcome};
 use crate::ui::views::logs::{LogBuffer, LogLine, LogsState};
+use crate::ui::views::output::OutputPanel;
 use crate::ui::views::text::{self, TextState};
 use crate::ui::views::{self, help};
 
 const STATUS_TTL: Duration = Duration::from_secs(5);
+/// Remembered projects are written at most this often.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+
+/// Whether the host's `docker compose` can be used.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComposeAvail {
+    Detecting,
+    Ready,
+    Unavailable(String),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ViewKind {
@@ -131,6 +145,13 @@ pub enum Request {
         tail: usize,
     },
     StopLogs,
+    /// Run a Compose CLI command, streaming into `outputs[output]`.
+    Compose {
+        output: usize,
+        op: ComposeOp,
+        project: Project,
+    },
+    SaveRemembered(Remembered, PathBuf),
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -172,6 +193,10 @@ pub enum AppMsg {
         id: String,
         shell: Result<String, String>,
     },
+    /// Result of `docker compose` detection; the main loop keeps the `Compose`.
+    ComposeDetected(Result<d9s_compose::Compose, String>),
+    Output(usize, String),
+    OutputDone(usize, Result<(), String>),
 }
 
 pub fn unix_now() -> i64 {
@@ -201,6 +226,15 @@ pub struct App {
     pub raw_detail: bool,
     pub logs: Option<LogsState>,
     log_generation: u64,
+    pub compose: ComposeAvail,
+    pub remembered: Remembered,
+    /// Where remembered projects are saved; `None` disables saving (tests).
+    pub remembered_path: Option<PathBuf>,
+    remembered_dirty: bool,
+    last_save: Option<Instant>,
+    /// Used to mark remembered projects whose compose file is gone (stubbed in tests).
+    pub file_exists: fn(&Path) -> bool,
+    pub outputs: Vec<OutputPanel>,
 }
 
 impl App {
@@ -224,6 +258,13 @@ impl App {
             raw_detail: false,
             logs: None,
             log_generation: 0,
+            compose: ComposeAvail::Detecting,
+            remembered: Remembered::default(),
+            remembered_path: None,
+            remembered_dirty: false,
+            last_save: None,
+            file_exists: |p| p.exists(),
+            outputs: Vec::new(),
         }
     }
 
@@ -313,6 +354,60 @@ impl App {
         }
     }
 
+    /// Compose projects of the current engine: from labels, plus remembered ones.
+    pub fn projects(&self) -> Vec<Project> {
+        derive_projects(
+            &self.engine.host,
+            &self.store.containers,
+            &self.remembered,
+            self.file_exists,
+        )
+    }
+
+    pub fn project(&self, name: &str) -> Option<Project> {
+        self.projects().into_iter().find(|p| p.key.name == name)
+    }
+
+    /// Start a Compose CLI command and show its output.
+    pub fn run_compose(&mut self, op: ComposeOp, project: Project) {
+        let output = self.outputs.len();
+        self.outputs.push(OutputPanel::new(format!(
+            "compose {} {}",
+            op.verb(),
+            project.key.name
+        )));
+        self.requests.push(Request::Compose {
+            output,
+            op,
+            project,
+        });
+        self.push(Screen::Output(output));
+        self.text.follow = true;
+    }
+
+    pub fn forget_project(&mut self, key: &ProjectKey) {
+        self.remembered.forget(key);
+        self.remembered_dirty = true;
+        self.last_save = None;
+        self.maybe_save();
+        self.set_status(format!("forgot {}", key.name), false);
+    }
+
+    /// Queue a save of remembered projects if something changed, at most every 5 s.
+    fn maybe_save(&mut self) {
+        let Some(path) = &self.remembered_path else {
+            return;
+        };
+        if self.remembered_dirty && self.last_save.is_none_or(|t| t.elapsed() >= SAVE_EVERY) {
+            self.requests.push(Request::SaveRemembered(
+                self.remembered.clone(),
+                path.clone(),
+            ));
+            self.remembered_dirty = false;
+            self.last_save = Some(Instant::now());
+        }
+    }
+
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
     }
@@ -391,7 +486,20 @@ impl App {
             }
             _ => {}
         }
+        let containers_changed = matches!(
+            u,
+            StoreUpdate::ReplaceContainers(_)
+                | StoreUpdate::UpsertContainer(_)
+                | StoreUpdate::RemoveContainer(_)
+        );
         self.store.apply(u);
+        if containers_changed {
+            let projects = self.projects();
+            if self.remembered.observe(&projects, self.now) {
+                self.remembered_dirty = true;
+                self.maybe_save();
+            }
+        }
         self.dirty = true;
     }
 
@@ -413,6 +521,32 @@ impl App {
             AppMsg::Log(g, l) => self.on_log(g, l),
             AppMsg::ShellPicked { shell: Err(e), .. } => self.set_status(e, true),
             AppMsg::ShellPicked { shell: Ok(_), .. } => {}
+            AppMsg::ComposeDetected(r) => {
+                self.compose = match r {
+                    Ok(_) => ComposeAvail::Ready,
+                    Err(e) => ComposeAvail::Unavailable(e),
+                };
+            }
+            AppMsg::Output(i, line) => {
+                if let Some(p) = self.outputs.get_mut(i) {
+                    p.push(line);
+                    self.dirty = true;
+                }
+            }
+            AppMsg::OutputDone(i, r) => {
+                let viewing = self.screen() == &Screen::Output(i);
+                if let Some(p) = self.outputs.get_mut(i) {
+                    p.finish(&r);
+                    if !viewing {
+                        let msg = match &r {
+                            Ok(()) => format!("{}: done", p.title),
+                            Err(e) => format!("{}: failed ({e})", p.title),
+                        };
+                        self.set_status(msg, r.is_err());
+                    }
+                    self.dirty = true;
+                }
+            }
             AppMsg::EngineVersion(v) => {
                 self.engine.version = Some(v);
                 self.dirty = true;
@@ -430,6 +564,7 @@ impl App {
         {
             self.status = None;
         }
+        self.maybe_save();
         self.dirty = true;
     }
 
@@ -565,13 +700,23 @@ impl App {
         let st = &mut self.text;
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => {
+                st.follow = false;
                 st.scroll = st.scroll.min(usize::MAX - 1).saturating_sub(1)
             }
             KeyCode::Down | KeyCode::Char('j') => st.scroll = st.scroll.saturating_add(1),
-            KeyCode::PageUp => st.scroll = st.scroll.saturating_sub(20),
+            KeyCode::PageUp => {
+                st.follow = false;
+                st.scroll = st.scroll.saturating_sub(20)
+            }
             KeyCode::PageDown => st.scroll = st.scroll.saturating_add(20),
-            KeyCode::Home | KeyCode::Char('g') => st.scroll = 0,
-            KeyCode::End | KeyCode::Char('G') => st.scroll = usize::MAX,
+            KeyCode::Home | KeyCode::Char('g') => {
+                st.follow = false;
+                st.scroll = 0
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                st.follow = true;
+                st.scroll = usize::MAX
+            }
             KeyCode::Char('/') => self.mode = Mode::Filter(self.text.search.clone()),
             KeyCode::Char('n') => self.jump_to_match(true, true),
             KeyCode::Char('N') => self.jump_to_match(false, true),
@@ -666,7 +811,11 @@ impl App {
             }
             Screen::Help => {
                 let under = self.nav.iter().rev().nth(1).cloned();
-                help::render(f, body, under.as_ref());
+                let unavailable = match &self.compose {
+                    ComposeAvail::Unavailable(e) => Some(e.as_str()),
+                    _ => None,
+                };
+                help::render(f, body, under.as_ref(), unavailable);
             }
             other => views::render_screen(self, f, body, other),
         }

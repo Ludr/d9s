@@ -4,18 +4,35 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::ui::app::Screen;
+use crate::ui::app::{Screen, ViewKind};
 use crate::ui::keys::{GLOBAL, hints};
 
-pub fn render(f: &mut Frame, area: Rect, for_screen: Option<&Screen>) {
+/// Keys of the Compose view that run the `docker compose` CLI.
+pub const COMPOSE_CLI_KEYS: [&str; 4] = ["u", "D", "p", "b"];
+
+/// `compose_unavailable`: why Compose CLI keys don't work, if they don't.
+pub fn render(
+    f: &mut Frame,
+    area: Rect,
+    for_screen: Option<&Screen>,
+    compose_unavailable: Option<&str>,
+) {
+    let compose_view = matches!(for_screen, Some(Screen::List(ViewKind::Compose)));
     let mut lines = vec![Line::from(Span::styled(
         "This view",
         Style::new().bold().cyan(),
     ))];
     for (k, d) in for_screen.map(hints).unwrap_or_default() {
+        let desc = match compose_unavailable {
+            Some(why) if compose_view && COMPOSE_CLI_KEYS.contains(&k) => Span::styled(
+                format!("{d} (unavailable: {why})"),
+                Style::new().dark_gray(),
+            ),
+            _ => Span::raw(d),
+        };
         lines.push(Line::from(vec![
             Span::styled(format!("  {k:<10}"), Style::new().yellow()),
-            Span::raw(d),
+            desc,
         ]));
     }
     lines.push(Line::default());

@@ -9,7 +9,7 @@ use crate::store::compose::{Project, ProjectKey};
 
 const SEP: char = '\u{1f}';
 
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Remembered {
     /// Keyed by "endpoint\u{1f}name".
     pub projects: BTreeMap<String, RememberedProject>,

@@ -89,7 +89,7 @@ impl RunningCommand {
 }
 
 /// Options for `up`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpOptions {
     /// Run in the background (`-d`).
     pub detach: bool,
@@ -112,7 +112,7 @@ pub enum Rmi {
 }
 
 /// Options for `down`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DownOptions {
     /// Also remove named and anonymous volumes (`-v`).
     pub volumes: bool,
@@ -125,14 +125,14 @@ pub struct DownOptions {
 }
 
 /// Options for `pull`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PullOptions {
     /// Only these services (all if empty).
     pub services: Vec<String>,
 }
 
 /// Options for `build`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildOptions {
     /// Only these services (all if empty).
     pub services: Vec<String>,

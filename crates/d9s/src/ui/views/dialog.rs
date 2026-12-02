@@ -16,6 +16,9 @@ pub enum DialogAction {
     RemoveContainer {
         id: String,
     },
+    /// Checkbox 0 is "remove volumes", 1 is "remove images (local)".
+    ComposeDown(Box<crate::store::compose::Project>),
+    ForgetProject(crate::store::compose::ProjectKey),
 }
 
 #[derive(Debug, Clone, PartialEq)]

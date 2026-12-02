@@ -14,6 +14,8 @@ pub struct TextState {
     pub scroll: usize,
     pub search: String,
     pub wrap: bool,
+    /// Stick to the bottom as lines arrive (command output).
+    pub follow: bool,
 }
 
 pub fn plain(l: &Line) -> String {
@@ -42,6 +44,9 @@ pub fn find(lines: &[String], from: usize, needle: &str, forward: bool) -> Optio
 pub fn render_text(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, st: &mut TextState) {
     let height = area.height as usize;
     let max_scroll = lines.len().saturating_sub(height);
+    if st.follow {
+        st.scroll = max_scroll;
+    }
     st.scroll = st.scroll.min(max_scroll);
     let needle = st.search.to_lowercase();
     let visible: Vec<Line> = lines

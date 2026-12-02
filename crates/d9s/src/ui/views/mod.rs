@@ -1,8 +1,10 @@
+pub mod compose;
 pub mod container_detail;
 pub mod containers;
 pub mod dialog;
 pub mod help;
 pub mod logs;
+pub mod output;
 pub mod text;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -21,7 +23,7 @@ use crate::ui::table::ListSpec;
 pub fn list_spec(_app: &App, kind: &ViewKind) -> ListSpec {
     let (headers, widths): (Vec<&'static str>, Vec<Constraint>) = match kind {
         ViewKind::Containers { project } => return containers::spec(_app, project.as_ref()),
-        ViewKind::Compose => (vec!["NAME"], vec![Constraint::Fill(1)]),
+        ViewKind::Compose => return compose::spec(_app),
         ViewKind::Images => (vec!["REPOSITORY"], vec![Constraint::Fill(1)]),
         ViewKind::Volumes => (vec!["NAME"], vec![Constraint::Fill(1)]),
         ViewKind::Networks => (vec!["NAME"], vec![Constraint::Fill(1)]),
@@ -38,6 +40,7 @@ pub fn list_spec(_app: &App, kind: &ViewKind) -> ListSpec {
 pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
     match app.screen().clone() {
         Screen::List(ViewKind::Containers { .. }) => containers::on_key(app, k),
+        Screen::List(ViewKind::Compose) => compose::on_key(app, k),
         Screen::ContainerDetail { id, raw } => match k.code {
             KeyCode::Char('y') => {
                 if let Some(Screen::ContainerDetail { raw: r, .. }) = app.nav.last_mut() {
@@ -97,6 +100,9 @@ pub fn text_lines(app: &App, s: &Screen) -> Option<Vec<Line<'static>>> {
     if let Screen::Logs(_) = s {
         return app.logs.as_ref().map(logs::all_lines);
     }
+    if let Screen::Output(i) = s {
+        return app.outputs.get(*i).map(|o| o.text_lines());
+    }
     let raw = matches!(s, Screen::ContainerDetail { raw: true, .. }) || app.raw_detail;
     let key = detail_key(s)?;
     let what = match key {
@@ -127,9 +133,28 @@ pub fn text_lines(app: &App, s: &Screen) -> Option<Vec<Line<'static>>> {
 }
 
 /// Turn a confirmed dialog into an effect.
-pub fn dialog_effect(_app: &mut App, d: Dialog) -> Option<Effect> {
+pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
     let force = d.checked(0);
+    let (volumes, rmi) = (d.checked(0), d.checked(1));
     match d.on_confirm {
+        DialogAction::ComposeDown(p) => {
+            let opts = d9s_compose::DownOptions {
+                volumes,
+                remove_orphans: true,
+                rmi: if rmi {
+                    d9s_compose::Rmi::Local
+                } else {
+                    d9s_compose::Rmi::None
+                },
+                timeout: None,
+            };
+            app.run_compose(crate::docker::actions::ComposeOp::Down(opts), *p);
+            None
+        }
+        DialogAction::ForgetProject(key) => {
+            app.forget_project(&key);
+            None
+        }
         DialogAction::None => None,
         DialogAction::Dispatch(a) => Some(Effect::Dispatch(a)),
         DialogAction::RemoveContainer { id } => Some(Effect::Dispatch(

@@ -126,9 +126,42 @@ fn spawn_shell_probe(
     });
 }
 
-fn handle_request(r: Request, session: Option<&mut Session>, ch: &Channels) {
+fn handle_request(
+    r: Request,
+    session: Option<&mut Session>,
+    compose: Option<&d9s_compose::Compose>,
+    ch: &Channels,
+) {
+    if let Request::SaveRemembered(rem, path) = r {
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = rem.save(&path) {
+                tracing::warn!("saving {}: {e}", path.display());
+            }
+        });
+        return;
+    }
     let Some(s) = session else { return };
     match r {
+        Request::SaveRemembered(..) => unreachable!("handled above"),
+        Request::Compose {
+            output,
+            op,
+            project,
+        } => match compose {
+            Some(c) => docker::actions::spawn_compose(
+                c.clone(),
+                op,
+                docker::actions::compose_target(&project, &s.endpoint),
+                output,
+                ch.msg_tx.clone(),
+            ),
+            None => {
+                let _ = ch.msg_tx.send(AppMsg::OutputDone(
+                    output,
+                    Err("docker compose is not available".into()),
+                ));
+            }
+        },
         Request::StartLogs {
             generation,
             ids,
@@ -171,6 +204,20 @@ async fn run(
     let (msg_tx, mut msg_rx) = mpsc::unbounded_channel();
     let ch = Channels { store_tx, msg_tx };
     let mut app = App::new(&config);
+    let remembered_path = store::remembered::Remembered::default_path();
+    app.remembered = store::remembered::Remembered::load(&remembered_path);
+    app.remembered_path = Some(remembered_path);
+    let mut compose: Option<d9s_compose::Compose> = None;
+    let tx = ch.msg_tx.clone();
+    tokio::spawn(async move {
+        let r = d9s_compose::Compose::detect()
+            .await
+            .map_err(|e| e.to_string());
+        if let Err(e) = &r {
+            tracing::warn!("docker compose unavailable: {e}");
+        }
+        let _ = tx.send(AppMsg::ComposeDetected(r));
+    });
     let input = ResolveInput::from_process(args);
 
     let mut session: Option<Session> = None;
@@ -196,7 +243,7 @@ async fn run(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         for r in app.take_requests() {
-            handle_request(r, session.as_mut(), &ch);
+            handle_request(r, session.as_mut(), compose.as_ref(), &ch);
         }
         if app.dirty {
             term.draw(|f| app.render(f))?;
@@ -249,6 +296,9 @@ async fn run(
                     }
                     app.dirty = true;
                 } else {
+                    if let AppMsg::ComposeDetected(Ok(c)) = &m {
+                        compose = Some(c.clone());
+                    }
                     app.on_msg(m);
                 }
             }

@@ -6,7 +6,10 @@ use bollard::query_parameters::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use d9s_compose::{BuildOptions, Compose, DownOptions, PullOptions, Target, UpOptions};
+
 use crate::docker::endpoint::Endpoint;
+use crate::store::compose::Project;
 use crate::ui::app::AppMsg;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -14,7 +17,100 @@ pub enum Action {
     Restart(String),
     StartStop(String),
     PauseToggle(String),
-    RemoveContainer { id: String, force: bool },
+    RemoveContainer {
+        id: String,
+        force: bool,
+    },
+    /// API actions over all containers of a Compose project.
+    ProjectRestart {
+        name: String,
+        ids: Vec<String>,
+    },
+    ProjectStart {
+        name: String,
+        ids: Vec<String>,
+    },
+    ProjectStop {
+        name: String,
+        ids: Vec<String>,
+    },
+}
+
+/// Compose CLI commands run from the Compose view.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComposeOp {
+    Up,
+    Down(DownOptions),
+    Pull,
+    Build,
+}
+
+impl ComposeOp {
+    pub fn verb(&self) -> &'static str {
+        match self {
+            ComposeOp::Up => "up",
+            ComposeOp::Down(_) => "down",
+            ComposeOp::Pull => "pull",
+            ComposeOp::Build => "build",
+        }
+    }
+}
+
+/// The project's `-p/-f/--project-directory` plus the engine: the context name when the
+/// endpoint came from one, else its host.
+pub fn compose_target(p: &Project, ep: &Endpoint) -> Target {
+    let t = p.target();
+    match &ep.context {
+        Some(c) => t.docker_context(c),
+        None => t.docker_host(&ep.host),
+    }
+}
+
+/// Run a Compose command, streaming its lines as `AppMsg::Output(output, _)`.
+pub async fn run_compose(
+    compose: &Compose,
+    op: &ComposeOp,
+    target: &Target,
+    output: usize,
+    tx: &UnboundedSender<AppMsg>,
+) -> Result<(), String> {
+    let rc = match op {
+        ComposeOp::Up => compose.up(
+            target,
+            &UpOptions {
+                detach: true,
+                ..Default::default()
+            },
+        ),
+        ComposeOp::Down(o) => compose.down(target, o),
+        ComposeOp::Pull => compose.pull(target, &PullOptions::default()),
+        ComposeOp::Build => compose.build(target, &BuildOptions::default()),
+    };
+    let mut rc = rc.map_err(|e| e.to_string())?;
+    let _ = tx.send(AppMsg::Output(output, format!("$ {}", rc.command_line())));
+    while let Some(l) = rc.next_line().await {
+        let _ = tx.send(AppMsg::Output(output, l.text));
+    }
+    rc.wait().await.map(|_| ()).map_err(|e| match e {
+        d9s_compose::Error::Failed { code, .. } => match code {
+            Some(c) => format!("exit code {c}"),
+            None => "killed".to_string(),
+        },
+        other => other.to_string(),
+    })
+}
+
+pub fn spawn_compose(
+    compose: Compose,
+    op: ComposeOp,
+    target: Target,
+    output: usize,
+    tx: UnboundedSender<AppMsg>,
+) {
+    tokio::spawn(async move {
+        let r = run_compose(&compose, &op, &target, output, &tx).await;
+        let _ = tx.send(AppMsg::OutputDone(output, r));
+    });
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +143,9 @@ fn describe(a: &Action) -> String {
         Action::StartStop(id) => format!("start/stop {}", short(id)),
         Action::PauseToggle(id) => format!("pause/unpause {}", short(id)),
         Action::RemoveContainer { id, .. } => format!("delete {}", short(id)),
+        Action::ProjectRestart { name, .. } => format!("restart {name}"),
+        Action::ProjectStart { name, .. } => format!("start {name}"),
+        Action::ProjectStop { name, .. } => format!("stop {name}"),
     }
 }
 
@@ -112,7 +211,47 @@ async fn run(ctx: &ActionCtx, a: &Action) -> anyhow::Result<String> {
             d.remove_container(id, Some(opts)).await?;
             format!("deleted {name}")
         }
+        Action::ProjectRestart { name, ids } => {
+            each(ids, |id| async move {
+                d.restart_container(&id, None::<RestartContainerOptions>)
+                    .await
+            })
+            .await?;
+            format!("restarted {name}")
+        }
+        Action::ProjectStart { name, ids } => {
+            each(ids, |id| async move {
+                d.start_container(
+                    &id,
+                    None::<bollard::query_parameters::StartContainerOptions>,
+                )
+                .await
+            })
+            .await?;
+            format!("started {name}")
+        }
+        Action::ProjectStop { name, ids } => {
+            each(ids, |id| async move {
+                d.stop_container(&id, None::<StopContainerOptions>).await
+            })
+            .await?;
+            format!("stopped {name}")
+        }
     })
+}
+
+/// Run `f` for every id concurrently; report how many failed and the first error.
+async fn each<F, Fut>(ids: &[String], f: F) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), bollard::errors::Error>>,
+{
+    let results = futures::future::join_all(ids.iter().cloned().map(f)).await;
+    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
+    match errors.first() {
+        None => Ok(()),
+        Some(e) => anyhow::bail!("{} of {} failed: {e}", errors.len(), ids.len()),
+    }
 }
 
 #[cfg(test)]
@@ -148,5 +287,144 @@ mod tests {
             .args(["rm", "-f", name])
             .output();
         assert_eq!(msg.unwrap(), format!("restarted {name}"));
+    }
+}
+
+#[cfg(test)]
+mod compose_tests {
+    use super::*;
+    use crate::docker::endpoint::{Endpoint, Source};
+    use crate::store::compose::{Project, ProjectKey, ProjectStatus};
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    fn project(name: &str) -> Project {
+        Project {
+            key: ProjectKey {
+                endpoint: "x".into(),
+                name: name.into(),
+            },
+            working_dir: PathBuf::from("/w"),
+            config_files: vec![PathBuf::from("/w/compose.yaml")],
+            services: BTreeSet::new(),
+            container_ids: vec![],
+            status: ProjectStatus::Down,
+        }
+    }
+
+    fn ep(context: Option<&str>, host: &str) -> Endpoint {
+        Endpoint {
+            context: context.map(String::from),
+            host: host.into(),
+            tls: None,
+            skip_tls_verify: false,
+            source: Source::PlatformDefault,
+        }
+    }
+
+    #[test]
+    fn compose_target_uses_context_when_present_else_host() {
+        let t = compose_target(&project("shop"), &ep(Some("colima"), "unix:///c.sock"));
+        assert_eq!(t.env(), vec![("DOCKER_CONTEXT", "colima".to_string())]);
+        let t = compose_target(&project("shop"), &ep(None, "tcp://1.2.3.4:2375"));
+        assert_eq!(
+            t.env(),
+            vec![("DOCKER_HOST", "tcp://1.2.3.4:2375".to_string())]
+        );
+        let args: Vec<String> = t
+            .global_args()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "shop",
+                "-f",
+                "/w/compose.yaml",
+                "--project-directory",
+                "/w"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a running Docker engine with docker compose"]
+    async fn up_down_real_project() {
+        use crate::config::Config;
+        use crate::docker::api::{BollardApi, DockerApi};
+        use crate::docker::endpoint::{ResolveInput, resolve};
+        use crate::store::StoreUpdate;
+        use crate::ui::app::App;
+
+        let dir = tempfile::tempdir().unwrap();
+        let name = "d9s-it-compose";
+        std::fs::write(
+            dir.path().join("compose.yaml"),
+            "services:\n  app:\n    image: alpine\n    command: sleep 300\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new("docker")
+            .args(["compose", "-p", name, "up", "-d"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let args = <crate::cli::Args as clap::Parser>::parse_from(["d9s"]);
+        let endpoint = resolve(&ResolveInput::from_process(&args)).unwrap();
+        let api = BollardApi(crate::docker::connect::connect(&endpoint).unwrap());
+        let mut app = App::new(&Config::default());
+        app.engine.host = endpoint.host.clone();
+        app.on_update(StoreUpdate::ReplaceContainers(
+            api.list_containers().await.unwrap(),
+        ));
+        let project = app
+            .projects()
+            .into_iter()
+            .find(|p| p.key.name == name)
+            .expect("project derived");
+        assert!(matches!(
+            project.status,
+            ProjectStatus::Running {
+                running: 1,
+                total: 1
+            }
+        ));
+
+        let compose = d9s_compose::Compose::detect().await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let down = ComposeOp::Down(d9s_compose::DownOptions {
+            remove_orphans: true,
+            ..Default::default()
+        });
+        let r = run_compose(
+            &compose,
+            &down,
+            &compose_target(&project, &endpoint),
+            0,
+            &tx,
+        )
+        .await;
+        let mut lines = vec![];
+        while let Ok(m) = rx.try_recv() {
+            lines.push(format!("{m:?}"));
+        }
+        assert_eq!(r, Ok(()), "{lines:#?}");
+
+        app.on_update(StoreUpdate::ReplaceContainers(
+            api.list_containers().await.unwrap(),
+        ));
+        let p = app
+            .projects()
+            .into_iter()
+            .find(|p| p.key.name == name)
+            .expect("remembered");
+        assert_eq!(p.status, ProjectStatus::Down);
     }
 }
