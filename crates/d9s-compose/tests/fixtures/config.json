@@ -1,0 +1,1 @@
+{"name":"shop","networks":{"default":{"name":"shop_default"}},"services":{"web":{"image":"nginx:1.27","ports":[{"mode":"ingress","target":80,"published":"8080","protocol":"tcp"}]},"db":{"image":"postgres:16","environment":{"POSTGRES_PASSWORD":"x"}}},"volumes":{"db":{"name":"shop_db"}}}

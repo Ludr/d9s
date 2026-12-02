@@ -1,0 +1,1 @@
+[{"Name":"shop","Status":"running(2)","ConfigFiles":"/p/shop/compose.yaml"},{"Name":"blog","Status":"exited(1)","ConfigFiles":"/p/blog/compose.yaml,/p/blog/compose.override.yaml"}]
