@@ -28,6 +28,11 @@ jobs:
       - name: performance budgets (release)
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p d9s --release perf_
+      - name: install script
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          shellcheck -s sh install.sh tests/install/test_install.sh
+          sh tests/install/test_install.sh
       # Packages both together so d9s resolves the not-yet-published d9s-compose
       - run: cargo package -p d9s-compose -p d9s --allow-dirty
 
