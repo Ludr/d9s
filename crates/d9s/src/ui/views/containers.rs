@@ -1,0 +1,299 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Constraint;
+use ratatui::style::{Color, Style};
+
+use crate::docker::actions::Action;
+use crate::store::compose::{L_PROJECT, ProjectKey};
+use crate::ui::app::{App, Dialog, DialogAction, Effect, LogTarget, Mode, Screen};
+use crate::ui::table::{ListRow, ListSpec};
+
+pub fn spec(app: &App, project: Option<&ProjectKey>) -> ListSpec {
+    let rows = app
+        .store
+        .containers
+        .values()
+        .filter(|c| project.is_none_or(|p| c.labels.get(L_PROJECT) == Some(&p.name)))
+        .map(|c| {
+            let stats = app.store.stats.get(&c.id);
+            let style = match c.state.as_str() {
+                "running" if c.health.as_deref() == Some("unhealthy") => {
+                    Style::new().fg(Color::Red)
+                }
+                "running" => Style::new().fg(Color::Green),
+                "paused" | "restarting" => Style::new().fg(Color::Yellow),
+                "dead" => Style::new().fg(Color::Red),
+                _ => Style::new().fg(Color::DarkGray),
+            };
+            ListRow {
+                id: c.id.clone(),
+                cells: vec![
+                    c.name.clone(),
+                    c.labels.get(L_PROJECT).cloned().unwrap_or_default(),
+                    c.image.clone(),
+                    c.status.clone(),
+                    c.ports.join(", "),
+                    stats
+                        .map(|s| format!("{:.1}", s.cpu_percent))
+                        .unwrap_or_else(|| "-".into()),
+                    stats
+                        .map(|s| human_bytes(s.mem_bytes))
+                        .unwrap_or_else(|| "-".into()),
+                    humanize_age(app.now - c.created),
+                ],
+                style,
+            }
+        })
+        .collect();
+    ListSpec {
+        headers: vec![
+            "NAME", "PROJECT", "IMAGE", "STATUS", "PORTS", "CPU%", "MEM", "AGE",
+        ],
+        widths: vec![
+            Constraint::Fill(3),
+            Constraint::Fill(1),
+            Constraint::Fill(3),
+            Constraint::Fill(2),
+            Constraint::Fill(2),
+            Constraint::Length(6),
+            Constraint::Length(9),
+            Constraint::Length(5),
+        ],
+        rows,
+    }
+}
+
+pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
+    let id = app.selected_id()?;
+    let c = app.store.containers.get(&id)?.clone();
+    let running = c.state == "running";
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    Some(match k.code {
+        KeyCode::Char('d') if ctrl => {
+            let mut d = Dialog::confirm(
+                format!(" Delete container {} ", c.name),
+                vec![format!(
+                    "Remove container {} ({})?",
+                    c.name,
+                    &c.id[..c.id.len().min(12)]
+                )],
+                DialogAction::RemoveContainer { id },
+            );
+            if running {
+                d = d.with_checkbox("force (the container is running)");
+            }
+            app.mode = Mode::Dialog(d);
+            Effect::None
+        }
+        _ if ctrl => return None,
+        KeyCode::Enter => {
+            app.push(Screen::ContainerDetail { id, raw: false });
+            Effect::None
+        }
+        KeyCode::Char('l') => {
+            app.push(Screen::Logs(LogTarget::Container(id)));
+            Effect::None
+        }
+        KeyCode::Char('s') if !running => {
+            app.set_status(format!("{} is not running", c.name), true);
+            Effect::None
+        }
+        KeyCode::Char('s') => Effect::OpenShell(id),
+        KeyCode::Char('r') => Effect::Dispatch(Action::Restart(id)),
+        KeyCode::Char('x') => Effect::Dispatch(Action::StartStop(id)),
+        KeyCode::Char('p') => Effect::Dispatch(Action::PauseToggle(id)),
+        _ => return None,
+    })
+}
+
+pub fn humanize_age(secs: i64) -> String {
+    let s = secs.max(0);
+    match s {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86400),
+    }
+}
+
+pub fn human_bytes(b: u64) -> String {
+    const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
+    if b < 1024 {
+        return format!("{b}B");
+    }
+    let mut v = b as f64 / 1024.0;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1}{}", UNITS[i])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::docker::actions::Action;
+    use crate::store::{ContainerRow, StatsSample, StoreUpdate};
+    use crate::ui::app::ViewKind;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+    fn code(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    pub fn row(id: &str, name: &str, state: &str, status: &str) -> ContainerRow {
+        ContainerRow {
+            id: id.into(),
+            name: name.into(),
+            image: "nginx:1.27".into(),
+            state: state.into(),
+            status: status.into(),
+            created: 0,
+            ..Default::default()
+        }
+    }
+
+    fn app_with(rows: Vec<ContainerRow>) -> App {
+        let mut a = App::new(&Config::default());
+        a.now = 3600 * 3;
+        a.on_update(StoreUpdate::ReplaceContainers(rows));
+        a
+    }
+
+    #[test]
+    fn x_on_running_dispatches_startstop() {
+        let mut a = app_with(vec![row("1", "web", "running", "Up 2 hours")]);
+        assert_eq!(
+            a.handle_key(key('x')),
+            Effect::Dispatch(Action::StartStop("1".into()))
+        );
+        assert_eq!(
+            a.handle_key(key('r')),
+            Effect::Dispatch(Action::Restart("1".into()))
+        );
+        assert_eq!(
+            a.handle_key(key('p')),
+            Effect::Dispatch(Action::PauseToggle("1".into()))
+        );
+    }
+
+    #[test]
+    fn enter_and_l_open_screens() {
+        let mut a = app_with(vec![row("1", "web", "running", "Up")]);
+        a.handle_key(code(KeyCode::Enter));
+        assert_eq!(
+            a.screen(),
+            &Screen::ContainerDetail {
+                id: "1".into(),
+                raw: false
+            }
+        );
+        a.handle_key(key('q'));
+        a.handle_key(key('l'));
+        assert_eq!(
+            a.screen(),
+            &Screen::Logs(crate::ui::app::LogTarget::Container("1".into()))
+        );
+    }
+
+    #[test]
+    fn keys_on_empty_list_do_nothing() {
+        let mut a = app_with(vec![]);
+        assert_eq!(a.handle_key(key('r')), Effect::None);
+        assert_eq!(a.handle_key(code(KeyCode::Enter)), Effect::None);
+    }
+
+    #[test]
+    fn ctrl_d_opens_dialog_defaulting_no() {
+        let mut a = app_with(vec![row("1", "web", "exited", "Exited (0)")]);
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(&a.mode, Mode::Dialog(Dialog { checkboxes, .. }) if checkboxes.is_empty())
+        );
+        assert_eq!(a.handle_key(code(KeyCode::Enter)), Effect::None);
+        assert!(matches!(a.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn dialog_yes_dispatches_remove_with_force_when_checked() {
+        let mut a = app_with(vec![row("1", "web", "running", "Up")]);
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(&a.mode, Mode::Dialog(Dialog { checkboxes, .. }) if checkboxes.len() == 1)
+        );
+        a.handle_key(key(' ')); // check "force"
+        a.handle_key(code(KeyCode::Down)); // to buttons
+        a.handle_key(code(KeyCode::Right)); // Yes
+        assert_eq!(
+            a.handle_key(code(KeyCode::Enter)),
+            Effect::Dispatch(Action::RemoveContainer {
+                id: "1".into(),
+                force: true
+            })
+        );
+    }
+
+    #[test]
+    fn project_view_filters_rows() {
+        let mut shop = row("1", "shop-web-1", "running", "Up");
+        shop.labels =
+            BTreeMap::from([("com.docker.compose.project".to_string(), "shop".to_string())]);
+        let a = app_with(vec![shop, row("2", "other", "running", "Up")]);
+        let key = crate::store::compose::ProjectKey {
+            endpoint: a.engine.host.clone(),
+            name: "shop".into(),
+        };
+        let rows = a.visible_rows(&ViewKind::Containers { project: Some(key) });
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "1");
+    }
+
+    #[test]
+    fn age_humanize() {
+        assert_eq!(humanize_age(45), "45s");
+        assert_eq!(humanize_age(12 * 60), "12m");
+        assert_eq!(humanize_age(3600), "1h");
+        assert_eq!(humanize_age(5 * 86400 + 10), "5d");
+        assert_eq!(humanize_age(-5), "0s");
+    }
+
+    #[test]
+    fn bytes_humanize() {
+        assert_eq!(human_bytes(512), "512B");
+        assert_eq!(human_bytes(1_500_000), "1.4MiB");
+        assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0GiB");
+    }
+
+    #[test]
+    fn containers_view_snapshot() {
+        let mut healthy = row("1", "shop-web-1", "running", "Up 2 hours (healthy)");
+        healthy.ports = vec!["0.0.0.0:8080->80/tcp".into()];
+        healthy.labels =
+            BTreeMap::from([("com.docker.compose.project".to_string(), "shop".to_string())]);
+        healthy.created = 3600;
+        let exited = row("2", "migrate", "exited", "Exited (1) 5 minutes ago");
+        let mut cjk = row(
+            "3",
+            "コンテナ🐳とても長い名前のコンテナです",
+            "running",
+            "Up 3 hours",
+        );
+        cjk.image =
+            "registry.example.com/very/long/path/to/an/image/that/does/not/fit:2026-12-02".into();
+        let mut a = app_with(vec![healthy, exited, cjk]);
+        a.on_update(StoreUpdate::Stats(
+            "1".into(),
+            StatsSample {
+                cpu_percent: 12.34,
+                mem_bytes: 50 * 1024 * 1024,
+                mem_limit: 0,
+            },
+        ));
+        insta::assert_snapshot!(crate::ui::testing::render_to_string(&mut a, 120, 8));
+    }
+}

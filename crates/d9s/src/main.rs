@@ -17,6 +17,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::docker::actions::{ActionCtx, spawn_action};
 use crate::docker::api::BollardApi;
 use crate::docker::endpoint::{Endpoint, ResolveInput, resolve};
 use crate::docker::watcher::{WatcherConfig, run_watcher};
@@ -140,6 +141,13 @@ async fn run(
                     match app.handle_key(k) {
                         Effect::Quit => break,
                         Effect::None => {}
+                        Effect::Dispatch(a) => match &session {
+                            Some(s) => {
+                                let ctx = ActionCtx { docker: s.docker.clone(), endpoint: s.endpoint.clone() };
+                                spawn_action(&ctx, a, ch.msg_tx.clone());
+                            }
+                            None => app.set_status("not connected to a Docker engine", true),
+                        },
                         other => tracing::debug!("effect not wired yet: {other:?}"),
                     }
                 }

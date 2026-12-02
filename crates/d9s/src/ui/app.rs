@@ -103,6 +103,14 @@ pub struct EngineInfo {
 pub enum AppMsg {
     Status { text: String, error: bool },
     EngineVersion(String),
+    Action(crate::docker::actions::ActionResult),
+}
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 pub struct App {
@@ -115,6 +123,8 @@ pub struct App {
     pub store: Store,
     pub engine: EngineInfo,
     pub dirty: bool,
+    /// Unix time used for ages; refreshed every tick.
+    pub now: i64,
 }
 
 impl App {
@@ -131,6 +141,7 @@ impl App {
             store: Store::default(),
             engine: EngineInfo::default(),
             dirty: true,
+            now: unix_now(),
         }
     }
 
@@ -201,6 +212,12 @@ impl App {
     pub fn on_msg(&mut self, m: AppMsg) {
         match m {
             AppMsg::Status { text, error } => self.set_status(text, error),
+            AppMsg::Action(crate::docker::actions::ActionResult::Done(m)) => {
+                self.set_status(m, false)
+            }
+            AppMsg::Action(crate::docker::actions::ActionResult::Failed(m)) => {
+                self.set_status(m, true)
+            }
             AppMsg::EngineVersion(v) => {
                 self.engine.version = Some(v);
                 self.dirty = true;
@@ -210,6 +227,7 @@ impl App {
 
     /// Called about once a second: expire the status line, refresh relative times.
     pub fn on_tick(&mut self) {
+        self.now = unix_now();
         if self
             .status
             .as_ref()

@@ -12,6 +12,10 @@ use crate::docker::actions::Action;
 pub enum DialogAction {
     None,
     Dispatch(Action),
+    /// Checkbox 0 (if present) is "force".
+    RemoveContainer {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

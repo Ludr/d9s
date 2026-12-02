@@ -1,3 +1,4 @@
+pub mod containers;
 pub mod dialog;
 pub mod help;
 
@@ -11,7 +12,7 @@ use crate::ui::table::ListSpec;
 /// The rows and columns of a list view (unfiltered).
 pub fn list_spec(_app: &App, kind: &ViewKind) -> ListSpec {
     let (headers, widths): (Vec<&'static str>, Vec<Constraint>) = match kind {
-        ViewKind::Containers { .. } => (vec!["NAME"], vec![Constraint::Fill(1)]),
+        ViewKind::Containers { project } => return containers::spec(_app, project.as_ref()),
         ViewKind::Compose => (vec!["NAME"], vec![Constraint::Fill(1)]),
         ViewKind::Images => (vec!["REPOSITORY"], vec![Constraint::Fill(1)]),
         ViewKind::Volumes => (vec!["NAME"], vec![Constraint::Fill(1)]),
@@ -26,8 +27,11 @@ pub fn list_spec(_app: &App, kind: &ViewKind) -> ListSpec {
 }
 
 /// View-specific keys (after global keys and list navigation).
-pub fn on_key(_app: &mut App, _k: KeyEvent) -> Option<Effect> {
-    None
+pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
+    match app.screen().clone() {
+        Screen::List(ViewKind::Containers { .. }) => containers::on_key(app, k),
+        _ => None,
+    }
 }
 
 /// Called before esc/q pops a screen (e.g. to cancel log streams). `Some` overrides the pop.
@@ -52,9 +56,13 @@ pub fn render_screen(_app: &mut App, f: &mut Frame, area: Rect, _s: &Screen) {
 
 /// Turn a confirmed dialog into an effect.
 pub fn dialog_effect(_app: &mut App, d: Dialog) -> Option<Effect> {
+    let force = d.checked(0);
     match d.on_confirm {
         DialogAction::None => None,
         DialogAction::Dispatch(a) => Some(Effect::Dispatch(a)),
+        DialogAction::RemoveContainer { id } => Some(Effect::Dispatch(
+            crate::docker::actions::Action::RemoveContainer { force, id },
+        )),
     }
 }
 
