@@ -290,7 +290,7 @@ mod tests {
         }
     }
 
-    /// Move focus past the checkboxes to the buttons, pick "Yes", confirm.
+    /// Move focus past the checkboxes to the buttons, pick "OK", confirm.
     fn confirm_dialog(a: &mut App) -> Effect {
         let Mode::Dialog(d) = &a.mode else {
             panic!("no dialog: {:?}", a.mode)
