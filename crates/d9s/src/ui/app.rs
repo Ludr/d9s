@@ -871,6 +871,10 @@ impl App {
             _ => {}
         }
         if let Some(v) = self.current_view().cloned() {
+            if let Some(next) = neighbour_view(&v, k.code) {
+                self.goto(next);
+                return Effect::None;
+            }
             if k.code == KeyCode::Char('/') {
                 self.mode = Mode::Filter(self.filter_of(&v).to_string());
                 return Effect::None;
@@ -907,7 +911,16 @@ impl App {
     }
 
     pub fn render(&mut self, f: &mut Frame) {
-        let a = chrome::areas(f.area());
+        let prompt = match &self.mode {
+            Mode::Command(b) => Some((':', b.clone(), completions(b))),
+            Mode::Filter(b) => Some(('/', b.clone(), vec![])),
+            _ => None,
+        };
+        let a = chrome::areas(f.area(), prompt.is_some());
+        if let Some((sigil, text, suggestions)) = &prompt {
+            let shown: Vec<&str> = suggestions.iter().take(6).map(|s| s.as_ref()).collect();
+            chrome::render_prompt(f, a.prompt, *sigil, text, &shown);
+        }
         let screen = self.screen().clone();
         let hints = chrome::all_hints(&screen);
         let info = self.header_info();
@@ -973,37 +986,47 @@ impl App {
         }
     }
 
-    /// Breadcrumbs, then the prompt, the status, or (short terminals only) the key hints.
+    /// Breadcrumbs, then the status or (short terminals only) the key hints. Prompts open in
+    /// their own box above the view.
     fn render_footer(&self, f: &mut Frame, area: Rect, hints: &[keys::Hint]) {
         let titles: Vec<String> = self.nav.iter().map(screen_title).collect();
         let mut spans = chrome::crumbs(&titles);
-        match &self.mode {
-            Mode::Command(b) => {
-                let hint = completions(b)
-                    .into_iter()
-                    .take(6)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                spans.push(Span::styled(format!(":{b}"), Style::new().bold()));
-                spans.push(Span::styled(format!("   {hint}"), Style::new().dark_gray()));
-            }
-            Mode::Filter(b) => {
-                spans.push(Span::styled(format!("/{b}"), Style::new().bold().magenta()));
-            }
-            _ => match &self.status {
-                Some(s) => spans.push(Span::styled(
-                    s.text.clone(),
-                    if s.error {
-                        Style::new().red().bold()
-                    } else {
-                        Style::new().green()
-                    },
-                )),
-                None => spans.extend(chrome::hint_spans(hints)),
-            },
+        match &self.status {
+            Some(s) => spans.push(Span::styled(
+                s.text.clone(),
+                if s.error {
+                    Style::new().red().bold()
+                } else {
+                    Style::new().green()
+                },
+            )),
+            None => spans.extend(chrome::hint_spans(hints)),
         }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
+}
+
+/// The view `←`/`→` lead to from `v`, in the order the views are listed, wrapping around.
+fn neighbour_view(v: &ViewKind, key: KeyCode) -> Option<ViewKind> {
+    let order = [
+        ViewKind::Containers { project: None },
+        ViewKind::Compose,
+        ViewKind::Images,
+        ViewKind::Volumes,
+        ViewKind::Networks,
+        ViewKind::Contexts,
+    ];
+    let i = match v {
+        ViewKind::Containers { .. } => 0,
+        other => order.iter().position(|o| o == other)?,
+    };
+    let n = order.len();
+    let j = match key {
+        KeyCode::Right => (i + 1) % n,
+        KeyCode::Left => (i + n - 1) % n,
+        _ => return None,
+    };
+    Some(order[j].clone())
 }
 
 fn screen_title(s: &Screen) -> String {
@@ -1035,6 +1058,97 @@ mod tests {
     }
     fn app() -> App {
         App::new(&Config::default())
+    }
+
+    #[test]
+    fn arrows_cycle_through_the_views_and_wrap() {
+        let mut a = app();
+        let names = |a: &App| a.current_view().map(|v| v.title()).unwrap_or_default();
+        let right = || code(KeyCode::Right);
+        let mut seen = vec![names(&a)];
+        for _ in 0..6 {
+            a.handle_key(right());
+            seen.push(names(&a));
+        }
+        assert_eq!(
+            seen,
+            [
+                "containers",
+                "compose",
+                "images",
+                "volumes",
+                "networks",
+                "contexts",
+                "containers"
+            ]
+        );
+        a.handle_key(code(KeyCode::Left));
+        assert_eq!(names(&a), "contexts", "left wraps backwards");
+        // from a project's containers, right goes on to compose
+        a.goto(ViewKind::Containers {
+            project: Some(crate::store::compose::ProjectKey {
+                endpoint: String::new(),
+                name: "shop".into(),
+            }),
+        });
+        a.handle_key(right());
+        assert_eq!(names(&a), "compose");
+    }
+
+    #[test]
+    fn arrows_do_nothing_outside_lists() {
+        let mut a = app();
+        a.push(Screen::Help);
+        a.handle_key(code(KeyCode::Right));
+        assert_eq!(a.screen(), &Screen::Help);
+    }
+
+    #[test]
+    fn command_prompt_opens_in_a_box_above_the_view() {
+        let mut a = app();
+        let t = crate::ui::testing::render_to_string(&mut a, 140, 30);
+        let frame_row = |t: &str| t.lines().position(|l| l.contains("containers[")).unwrap();
+        let closed = frame_row(&t);
+        a.handle_key(key(':'));
+        for c in "ima".chars() {
+            a.handle_key(key(c));
+        }
+        let t = crate::ui::testing::render_to_string(&mut a, 140, 30);
+        let lines: Vec<&str> = t.lines().collect();
+        let prompt = lines.iter().position(|l| l.contains(":ima")).expect(&t);
+        assert!(prompt < frame_row(&t), "prompt above the view:\n{t}");
+        assert!(
+            lines[prompt].starts_with('│') && lines[prompt - 1].starts_with('┌'),
+            "boxed:\n{t}"
+        );
+        assert!(lines[prompt].contains("images"), "completion shown:\n{t}");
+        assert!(
+            !lines.last().unwrap().contains(":ima"),
+            "not in the footer:\n{t}"
+        );
+        assert_eq!(frame_row(&t), closed + 3, "the view moves down by the box");
+        a.handle_key(code(KeyCode::Esc));
+        let t = crate::ui::testing::render_to_string(&mut a, 140, 30);
+        assert_eq!(frame_row(&t), closed, "box closes again");
+    }
+
+    #[test]
+    fn filter_prompt_opens_in_the_same_box() {
+        let mut a = app();
+        a.handle_key(key('/'));
+        a.handle_key(key('w'));
+        let t = crate::ui::testing::render_to_string(&mut a, 140, 12);
+        let lines: Vec<&str> = t.lines().collect();
+        let prompt = lines.iter().position(|l| l.contains("/w")).expect(&t);
+        assert!(lines[prompt].starts_with('│'), "{t}");
+        assert!(
+            prompt
+                < lines
+                    .iter()
+                    .position(|l| l.contains("containers["))
+                    .unwrap(),
+            "{t}"
+        );
     }
 
     #[test]

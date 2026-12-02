@@ -61,8 +61,10 @@ Type `:` and a view name (tab completes). `?` shows the keys for the current vie
 | Contexts | `:ctx` | `enter` switch (this session only) |
 | Prune | `:prune` | preview of what would be freed; tagged images and volumes are opt-in |
 
-Everywhere: `/` filter (fuzzy) or search in text views, `n`/`N` next/previous match,
-`j`/`k`/arrows/`g`/`G`/PgUp/PgDn to move, `esc` or `q` back, `ctrl+c` quit.
+Everywhere: `←`/`→` switch to the previous/next view (containers, compose, images, volumes,
+networks, contexts), `/` filter (fuzzy) or search in text views, `n`/`N` next/previous match,
+`j`/`k`/`↑`/`↓`/`g`/`G`/PgUp/PgDn to move, `esc` or `q` back, `ctrl+c` quit. The `:` and `/`
+prompts open in a box above the view, as in k9s.
 
 In logs: `f` follow, `t` timestamps, `w` wrap. Compose commands stream into an output view.
 `esc` leaves it while the command keeps running, and the status bar reports when it finishes.

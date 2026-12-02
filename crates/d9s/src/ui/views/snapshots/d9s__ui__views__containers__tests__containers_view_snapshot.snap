@@ -1,6 +1,6 @@
 ---
 source: crates/d9s/src/ui/views/containers.rs
-assertion_line: 432
+assertion_line: 469
 expression: "crate::ui::testing::render_to_string(&mut a, 120, 8)"
 ---
  d9s │ ctx: - │  │ ● connecting…                                                                                        
@@ -10,4 +10,4 @@ expression: "crate::ui::testing::render_to_string(&mut a, 120, 8)"
 │shop-web-1                shop     nginx:1.27                Up (healthy)     0.0.0.0:8080->80… 12.3   50.0MiB   2h   │
 │コンテナ🐳とても長い名前…          registry.example.com/ver… Up                                 -      -         3h   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-  <containers>   <enter> details <l> logs <s> shell <r> restart <x> start/stop <p> pause <ctrl+d> delete <:> command </>
+  <containers>   <enter> details <l> logs <s> shell <r> restart <x> start/stop <p> pause <ctrl+d> delete <←/→> views <:>

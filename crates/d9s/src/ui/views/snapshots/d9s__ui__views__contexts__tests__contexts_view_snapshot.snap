@@ -11,4 +11,4 @@ expression: "crate::ui::testing::render_to_string(&mut a, 120, 9)"
 │default             Current DOCKER_HOST based co… unix:///var/run/docker.sock                                         │
 │desktop-linux                                     unix:///Users/me/.docker/run/docker.s…                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-  <contexts>   <enter> switch <:> command </> filter <?> help <esc/q> back <ctrl+c> quit
+  <contexts>   <enter> switch <←/→> views <:> command </> filter <?> help <esc/q> back <ctrl+c> quit

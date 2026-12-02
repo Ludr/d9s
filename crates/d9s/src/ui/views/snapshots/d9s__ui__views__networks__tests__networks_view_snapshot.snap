@@ -10,4 +10,4 @@ expression: "crate::ui::testing::render_to_string(&mut a, 90, 8)"
 │host                                    host                                            │
 │shop_default                            bridge   172.20.0.0/16       172.20.0.1         │
 └────────────────────────────────────────────────────────────────────────────────────────┘
-  <networks>   <enter> details <ctrl+d> delete <:> command </> filter <?> help <esc/q> bac
+  <networks>   <enter> details <ctrl+d> delete <←/→> views <:> command </> filter <?> help

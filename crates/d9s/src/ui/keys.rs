@@ -5,6 +5,7 @@ use crate::ui::app::{Screen, ViewKind};
 pub type Hint = (&'static str, &'static str);
 
 pub const GLOBAL: &[Hint] = &[
+    ("←/→", "views"),
     (":", "command"),
     ("/", "filter"),
     ("?", "help"),

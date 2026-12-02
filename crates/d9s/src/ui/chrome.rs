@@ -43,6 +43,8 @@ const LOGO: [&str; 5] = [
 
 pub struct Areas {
     pub header: Rect,
+    /// Empty unless a prompt is open.
+    pub prompt: Rect,
     /// The bordered box; the screen draws into `inner`.
     pub frame: Rect,
     pub inner: Rect,
@@ -50,17 +52,20 @@ pub struct Areas {
     pub big: bool,
 }
 
-pub fn areas(area: Rect) -> Areas {
+/// `prompt`: a `:` or `/` prompt is open, so a box for it goes between header and view.
+pub fn areas(area: Rect, prompt: bool) -> Areas {
     let big = area.height >= BIG_MIN_HEIGHT;
     let rows = if big { BIG_HEADER_ROWS } else { 1 };
-    let [header, frame, footer] = Layout::vertical([
+    let [header, prompt, frame, footer] = Layout::vertical([
         Constraint::Length(rows),
+        Constraint::Length(if prompt { 3 } else { 0 }),
         Constraint::Fill(1),
         Constraint::Length(1),
     ])
     .areas(area);
     Areas {
         header,
+        prompt,
         frame,
         inner: frame_block(Line::default()).inner(frame),
         footer,
@@ -92,6 +97,27 @@ pub fn render_frame(f: &mut Frame, area: Rect, title: &str, count: Option<usize>
     }
     spans.push(Span::raw(" "));
     f.render_widget(frame_block(Line::from(spans)), area);
+}
+
+/// The open `:` command or `/` filter prompt, boxed like k9s: the typed text, a cursor, and
+/// (for commands) the matching view names.
+pub fn render_prompt(f: &mut Frame, area: Rect, sigil: char, text: &str, suggestions: &[&str]) {
+    let color = if sigil == '/' { Color::Magenta } else { ORANGE };
+    let mut spans = vec![
+        Span::styled(format!(" {sigil}"), Style::new().fg(color).bold()),
+        Span::styled(text.to_string(), Style::new().white().bold()),
+        Span::styled("█", Style::new().fg(color)),
+    ];
+    if !suggestions.is_empty() {
+        spans.push(Span::styled(
+            format!("   {}", suggestions.join("  ")),
+            Style::new().dark_gray(),
+        ));
+    }
+    let block = Block::bordered()
+        .border_type(BorderType::Plain)
+        .border_style(Style::new().fg(color));
+    f.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
 }
 
 /// What the header shows about the engine.
