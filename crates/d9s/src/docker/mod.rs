@@ -3,4 +3,5 @@ pub mod api;
 pub mod connect;
 pub mod endpoint;
 pub mod inspect;
+pub mod logs;
 pub mod watcher;

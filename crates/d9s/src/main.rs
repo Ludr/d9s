@@ -58,6 +58,7 @@ pub struct Session {
     pub endpoint: Endpoint,
     pub docker: bollard::Docker,
     pub cancel: CancellationToken,
+    pub logs_cancel: Option<CancellationToken>,
 }
 
 pub struct Channels {
@@ -95,12 +96,36 @@ fn start_session(
         endpoint,
         docker,
         cancel,
+        logs_cancel: None,
     })
 }
 
-fn handle_request(r: Request, session: Option<&Session>, ch: &Channels) {
+fn handle_request(r: Request, session: Option<&mut Session>, ch: &Channels) {
     let Some(s) = session else { return };
     match r {
+        Request::StartLogs {
+            generation,
+            ids,
+            tail,
+        } => {
+            let cancel = s.cancel.child_token();
+            if let Some(old) = s.logs_cancel.replace(cancel.clone()) {
+                old.cancel();
+            }
+            docker::logs::spawn_log_streams(
+                &s.docker,
+                generation,
+                ids,
+                tail,
+                ch.msg_tx.clone(),
+                cancel,
+            );
+        }
+        Request::StopLogs => {
+            if let Some(old) = s.logs_cancel.take() {
+                old.cancel();
+            }
+        }
         Request::Inspect(key) => {
             let (d, tx) = (s.docker.clone(), ch.msg_tx.clone());
             tokio::spawn(async move {
@@ -145,7 +170,7 @@ async fn run(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         for r in app.take_requests() {
-            handle_request(r, session.as_ref(), &ch);
+            handle_request(r, session.as_mut(), &ch);
         }
         if app.dirty {
             term.draw(|f| app.render(f))?;

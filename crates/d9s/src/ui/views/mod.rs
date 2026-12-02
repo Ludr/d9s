@@ -2,6 +2,7 @@ pub mod container_detail;
 pub mod containers;
 pub mod dialog;
 pub mod help;
+pub mod logs;
 pub mod text;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -51,6 +52,7 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
             }
             _ => None,
         },
+        Screen::Logs(_) => logs::on_key(app, k),
         Screen::Detail { .. } if k.code == KeyCode::Char('y') => {
             app.raw_detail = !app.raw_detail;
             app.text = Default::default();
@@ -77,6 +79,9 @@ pub fn after_list_render(
 
 /// Non-list screens.
 pub fn render_screen(app: &mut App, f: &mut Frame, area: Rect, s: &Screen) {
+    if let Screen::Logs(_) = s {
+        return logs::render(app, f, area);
+    }
     match text_lines(app, s) {
         Some(lines) => {
             let mut st = std::mem::take(&mut app.text);
@@ -89,6 +94,9 @@ pub fn render_screen(app: &mut App, f: &mut Frame, area: Rect, s: &Screen) {
 
 /// The content of a text screen, or `None` for screens that are not text.
 pub fn text_lines(app: &App, s: &Screen) -> Option<Vec<Line<'static>>> {
+    if let Screen::Logs(_) = s {
+        return app.logs.as_ref().map(logs::all_lines);
+    }
     let raw = matches!(s, Screen::ContainerDetail { raw: true, .. }) || app.raw_detail;
     let key = detail_key(s)?;
     let what = match key {

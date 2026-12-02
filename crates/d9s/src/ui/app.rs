@@ -10,12 +10,13 @@ use ratatui::widgets::Paragraph;
 
 use crate::config::Config;
 use crate::docker::actions::Action;
-use crate::store::compose::ProjectKey;
+use crate::store::compose::{L_PROJECT, L_SERVICE, ProjectKey};
 use crate::store::{ConnState, Kind, Store, StoreUpdate};
 use crate::ui::command::{Command, completions, parse_command};
 use crate::ui::keys;
 use crate::ui::table::{ListRow, filter_rows, render_table};
 pub use crate::ui::views::dialog::{Dialog, DialogAction, DialogOutcome};
+use crate::ui::views::logs::{LogBuffer, LogLine, LogsState};
 use crate::ui::views::text::{self, TextState};
 use crate::ui::views::{self, help};
 
@@ -123,6 +124,13 @@ pub enum DetailResult {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Inspect(DetailKey),
+    /// Stream logs of these containers (id, service prefix).
+    StartLogs {
+        generation: u64,
+        ids: Vec<(String, Option<String>)>,
+        tail: usize,
+    },
+    StopLogs,
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -155,6 +163,7 @@ pub enum AppMsg {
     EngineVersion(String),
     Action(crate::docker::actions::ActionResult),
     Detail(DetailKey, DetailResult),
+    Log(u64, LogLine),
 }
 
 pub fn unix_now() -> i64 {
@@ -182,6 +191,8 @@ pub struct App {
     pub text: TextState,
     /// Raw JSON toggle for image/volume/network details.
     pub raw_detail: bool,
+    pub logs: Option<LogsState>,
+    log_generation: u64,
 }
 
 impl App {
@@ -203,6 +214,8 @@ impl App {
             requests: Vec::new(),
             text: TextState::default(),
             raw_detail: false,
+            logs: None,
+            log_generation: 0,
         }
     }
 
@@ -215,9 +228,65 @@ impl App {
             self.details.insert(k.clone(), DetailResult::Loading);
             self.requests.push(Request::Inspect(k));
         }
+        if let Screen::Logs(target) = &s {
+            self.open_logs(target.clone());
+        }
         self.nav.push(s);
         self.text = TextState::default();
         self.dirty = true;
+    }
+
+    fn open_logs(&mut self, target: LogTarget) {
+        if self.logs.is_some() {
+            self.requests.push(Request::StopLogs);
+        }
+        self.log_generation += 1;
+        let ids: Vec<(String, Option<String>)> = match &target {
+            LogTarget::Container(id) => vec![(id.clone(), None)],
+            LogTarget::Project(key) => self
+                .store
+                .containers
+                .values()
+                .filter(|c| c.labels.get(L_PROJECT) == Some(&key.name))
+                .map(|c| {
+                    (
+                        c.id.clone(),
+                        Some(
+                            c.labels
+                                .get(L_SERVICE)
+                                .cloned()
+                                .unwrap_or_else(|| c.name.clone()),
+                        ),
+                    )
+                })
+                .collect(),
+        };
+        self.requests.push(Request::StartLogs {
+            generation: self.log_generation,
+            ids,
+            tail: self.config.log_tail,
+        });
+        self.logs = Some(LogsState {
+            target,
+            generation: self.log_generation,
+            buf: LogBuffer::default(),
+            follow: true,
+            timestamps: false,
+        });
+    }
+
+    fn close_logs_if_unused(&mut self) {
+        if self.logs.is_some() && !self.nav.iter().any(|s| matches!(s, Screen::Logs(_))) {
+            self.logs = None;
+            self.requests.push(Request::StopLogs);
+        }
+    }
+
+    pub fn on_log(&mut self, generation: u64, line: LogLine) {
+        if let Some(st) = self.logs.as_mut().filter(|st| st.generation == generation) {
+            st.buf.push(line);
+            self.dirty = true;
+        }
     }
 
     pub fn pop(&mut self) {
@@ -230,6 +299,7 @@ impl App {
                 self.details.remove(&k);
             }
             self.nav.pop();
+            self.close_logs_if_unused();
             self.text = TextState::default();
             self.dirty = true;
         }
@@ -242,6 +312,9 @@ impl App {
     /// Replace the whole stack with one list view (`:` commands, context switch).
     pub fn goto(&mut self, v: ViewKind) {
         self.nav = vec![Screen::List(v)];
+        self.close_logs_if_unused();
+        self.details.clear();
+        self.text = TextState::default();
         self.dirty = true;
     }
 
@@ -291,6 +364,18 @@ impl App {
                 }
             }
             StoreUpdate::RemoveContainer(id) => {
+                if let Some(st) = self
+                    .logs
+                    .as_mut()
+                    .filter(|st| st.target == LogTarget::Container(id.clone()))
+                {
+                    st.buf.push(LogLine {
+                        prefix: None,
+                        stderr: true,
+                        ts: None,
+                        text: "— container no longer exists —".into(),
+                    });
+                }
                 let k = DetailKey::Container(id.clone());
                 if self.details.contains_key(&k) {
                     self.details.insert(k, DetailResult::Gone);
@@ -317,6 +402,7 @@ impl App {
                     self.dirty = true;
                 }
             }
+            AppMsg::Log(g, l) => self.on_log(g, l),
             AppMsg::EngineVersion(v) => {
                 self.engine.version = Some(v);
                 self.dirty = true;
