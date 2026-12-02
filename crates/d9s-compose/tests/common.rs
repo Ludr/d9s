@@ -15,5 +15,27 @@ pub fn fake_with_output(spec: &str, out: Option<&str>) -> (tempfile::TempDir, Pa
     if let Some(o) = out {
         std::fs::write(dst.with_file_name(format!("fake-{spec}.out")), o).unwrap();
     }
+    wait_until_executable(&dst);
     (dir, dst)
+}
+
+/// On Linux, a parallel test that forks while `copy` still holds the file open for writing
+/// passes that handle to its child until the child execs; until then, running the copy fails
+/// with ETXTBSY ("text file busy"). Wait for that to clear so tests don't see a spurious error.
+fn wait_until_executable(path: &std::path::Path) {
+    const ETXTBSY: i32 = 26;
+    for _ in 0..200 {
+        match std::process::Command::new(path)
+            .arg("__probe")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            _ => return,
+        }
+    }
+    panic!("{} stayed busy", path.display());
 }

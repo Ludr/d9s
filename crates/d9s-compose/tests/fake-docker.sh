@@ -9,6 +9,9 @@ $name
 EOT
 version=${version:-2.29.1}
 
+# tests/common.rs runs each copy once to make sure it is executable yet
+[ "$1" = "__probe" ] && exit 0
+
 if [ "$1" = "compose" ] && [ "$2" = "version" ]; then
   [ "$flavor" = plugin ] || { echo "docker: 'compose' is not a docker command." >&2; exit 1; }
   printf '{"version":"v%s"}\n' "$version"
