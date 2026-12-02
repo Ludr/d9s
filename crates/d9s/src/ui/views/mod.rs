@@ -143,6 +143,21 @@ pub fn text_lines(app: &App, s: &Screen) -> Option<Vec<Line<'static>>> {
     })
 }
 
+/// What d9s passes to `docker compose down`. `--remove-orphans` always: d9s finds a project
+/// by its label, so containers of services since removed from the file belong to it too.
+pub fn down_options(volumes: bool, rmi_local: bool) -> d9s_compose::DownOptions {
+    d9s_compose::DownOptions {
+        volumes,
+        remove_orphans: true,
+        rmi: if rmi_local {
+            d9s_compose::Rmi::Local
+        } else {
+            d9s_compose::Rmi::None
+        },
+        timeout: None,
+    }
+}
+
 /// Turn a confirmed dialog into an effect.
 pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
     let force = d.checked(0);
@@ -152,16 +167,7 @@ pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
     }
     match d.on_confirm {
         DialogAction::ComposeDown(p) => {
-            let opts = d9s_compose::DownOptions {
-                volumes,
-                remove_orphans: true,
-                rmi: if rmi {
-                    d9s_compose::Rmi::Local
-                } else {
-                    d9s_compose::Rmi::None
-                },
-                timeout: None,
-            };
+            let opts = down_options(volumes, rmi);
             app.run_compose(crate::docker::actions::ComposeOp::Down(opts), *p);
             None
         }

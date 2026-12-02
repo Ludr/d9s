@@ -129,6 +129,8 @@ async fn prune_step(d: &Docker, step: &PruneStep) -> Result<u64, bollard::errors
 #[derive(Debug, Clone, PartialEq)]
 pub enum ComposeOp {
     Up,
+    /// `up -d --force-recreate`
+    Recreate,
     Down(DownOptions),
     Pull,
     Build,
@@ -137,7 +139,7 @@ pub enum ComposeOp {
 impl ComposeOp {
     pub fn verb(&self) -> &'static str {
         match self {
-            ComposeOp::Up => "up",
+            ComposeOp::Up | ComposeOp::Recreate => "up",
             ComposeOp::Down(_) => "down",
             ComposeOp::Pull => "pull",
             ComposeOp::Build => "build",
@@ -237,6 +239,14 @@ pub async fn run_compose(
             target,
             &UpOptions {
                 detach: true,
+                ..Default::default()
+            },
+        ),
+        ComposeOp::Recreate => compose.up(
+            target,
+            &UpOptions {
+                detach: true,
+                force_recreate: true,
                 ..Default::default()
             },
         ),

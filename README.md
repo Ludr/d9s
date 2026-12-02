@@ -76,7 +76,7 @@ Type `:` and a view name (tab completes). `?` shows the keys for the current vie
 | View | Command | Keys |
 |---|---|---|
 | Containers | `:containers`, `:c` | `enter` config (summary, `y` raw JSON) · `l` logs · `s` shell · `r` restart · `x` start/stop · `p` pause/unpause · `ctrl+d` delete |
-| Compose | `:compose`, `:project` | `enter` its containers · `l` logs of all services · `u` up · `D` down (opt-in volumes/images) · `p` pull · `b` build · `r` restart · `x` start/stop · `ctrl+d` forget a down project |
+| Compose | `:compose`, `:project` | `enter` its containers · `l` logs of all services · `u` up · `R` up with `--force-recreate` · `d` down (asks; opt-in volumes/images) · `D` down without asking · `p` pull · `b` build · `r` restart · `x` start/stop · `ctrl+d` forget a down project |
 | Images | `:images`, `:i` | `enter` details · `P` re-pull · `ctrl+d` delete |
 | Volumes | `:volumes`, `:v` | `enter` details · `ctrl+d` delete |
 | Networks | `:networks`, `:n` | `enter` details · `ctrl+d` delete |

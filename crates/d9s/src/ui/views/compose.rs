@@ -116,7 +116,7 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
                 ));
             } else {
                 app.set_status(
-                    "only down projects can be forgotten (use D to bring it down)",
+                    "only down projects can be forgotten (use d or D to bring it down)",
                     true,
                 );
             }
@@ -163,10 +163,18 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
             }))
         }
         KeyCode::Char('u') => cli(app, ComposeOp::Up),
+        KeyCode::Char('R') => cli(app, ComposeOp::Recreate),
         KeyCode::Char('p') => cli(app, ComposeOp::Pull),
         KeyCode::Char('b') => cli(app, ComposeOp::Build),
+        // no ComposeFileMissing check for down: `docker compose -p NAME down` needs no file
         KeyCode::Char('D') => {
-            // no ComposeFileMissing check: `docker compose -p NAME down` needs no compose file
+            match compose_ready(app) {
+                Err(e) => app.set_status(e, true),
+                Ok(()) => app.run_compose(ComposeOp::Down(super::down_options(false, false)), p),
+            }
+            Some(Effect::None)
+        }
+        KeyCode::Char('d') => {
             if let Err(e) = compose_ready(app) {
                 app.set_status(e, true);
             } else {
@@ -326,7 +334,7 @@ mod tests {
         let mut a = compose_app();
         select(&mut a, "shop");
         a.take_requests();
-        a.handle_key(key('D'));
+        a.handle_key(key('d'));
         let Mode::Dialog(d) = &a.mode else {
             panic!("no dialog")
         };
@@ -367,7 +375,7 @@ mod tests {
         let mut a = compose_app();
         select(&mut a, "shop");
         a.take_requests();
-        a.handle_key(key('D'));
+        a.handle_key(key('d'));
         a.handle_key(key(' '));
         a.handle_key(code(KeyCode::Down));
         a.handle_key(key(' '));
@@ -394,7 +402,7 @@ mod tests {
         a.compose = ComposeAvail::Unavailable("docker compose not found on PATH".into());
         select(&mut a, "shop");
         a.take_requests();
-        for c in ['u', 'D', 'p', 'b'] {
+        for c in ['u', 'd', 'D', 'R', 'p', 'b'] {
             a.status = None;
             assert_eq!(a.handle_key(key(c)), Effect::None);
             assert_eq!(
@@ -458,7 +466,7 @@ mod tests {
         let mut a = compose_app();
         select(&mut a, "old");
         a.take_requests();
-        a.handle_key(key('D'));
+        a.handle_key(key('d'));
         assert!(
             matches!(a.mode, Mode::Dialog(_)),
             "dialog opens: {:?}",
@@ -494,6 +502,65 @@ mod tests {
             out.contains("skipping missing compose file /gone/old/compose.yaml"),
             "{out}"
         );
+    }
+
+    /// D is the quick down: no dialog, same flags as the dialog's defaults.
+    #[test]
+    fn shift_d_downs_without_asking() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        a.take_requests();
+        a.handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT));
+        assert_eq!(a.mode, Mode::Normal, "no dialog");
+        let reqs = a.take_requests();
+        let [
+            Request::Compose {
+                op: ComposeOp::Down(opts),
+                project,
+                ..
+            },
+        ] = &reqs[..]
+        else {
+            panic!("{reqs:?}")
+        };
+        assert_eq!(
+            opts,
+            &DownOptions {
+                volumes: false,
+                remove_orphans: true,
+                rmi: Rmi::None,
+                timeout: None
+            }
+        );
+        assert_eq!(project.key, shop_key());
+        assert!(matches!(a.screen(), Screen::Output(_)));
+    }
+
+    #[test]
+    fn shift_r_recreates() {
+        let mut a = compose_app();
+        select(&mut a, "shop");
+        a.take_requests();
+        a.handle_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+        let reqs = a.take_requests();
+        assert!(
+            matches!(&reqs[..], [Request::Compose { op: ComposeOp::Recreate, project, .. }] if project.key == shop_key()),
+            "{reqs:?}"
+        );
+        assert!(matches!(a.screen(), Screen::Output(_)));
+    }
+
+    #[test]
+    fn shift_r_disabled_when_file_missing() {
+        let mut a = compose_app();
+        select(&mut a, "old");
+        a.take_requests();
+        a.handle_key(key('R'));
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "compose file missing: /gone/old/compose.yaml"
+        );
+        assert!(a.take_requests().is_empty());
     }
 
     #[test]

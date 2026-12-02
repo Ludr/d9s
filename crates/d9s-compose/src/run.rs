@@ -95,6 +95,8 @@ pub struct UpOptions {
     pub detach: bool,
     /// Build images before starting (`--build`).
     pub build: bool,
+    /// Recreate containers even if nothing changed (`--force-recreate`).
+    pub force_recreate: bool,
     /// Only these services (all if empty).
     pub services: Vec<String>,
 }
@@ -140,6 +142,21 @@ pub struct BuildOptions {
     pub no_cache: bool,
 }
 
+pub(crate) fn up_args(o: &UpOptions) -> Vec<OsString> {
+    let mut a: Vec<OsString> = Vec::new();
+    if o.detach {
+        a.push("-d".into());
+    }
+    if o.build {
+        a.push("--build".into());
+    }
+    if o.force_recreate {
+        a.push("--force-recreate".into());
+    }
+    a.extend(services(&o.services));
+    a
+}
+
 pub(crate) fn down_args(o: &DownOptions) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     if o.volumes {
@@ -166,15 +183,7 @@ fn services(v: &[String]) -> impl Iterator<Item = OsString> + '_ {
 impl Compose {
     /// `up` (with `-d` when `detach`).
     pub fn up(&self, t: &Target, o: &UpOptions) -> Result<RunningCommand, Error> {
-        let mut a: Vec<OsString> = Vec::new();
-        if o.detach {
-            a.push("-d".into());
-        }
-        if o.build {
-            a.push("--build".into());
-        }
-        a.extend(services(&o.services));
-        self.spawn(t, "up", a)
+        self.spawn(t, "up", up_args(o))
     }
 
     /// `down`.
@@ -293,6 +302,25 @@ mod tests {
             down_args(&o),
             s(&["-v", "--remove-orphans", "--rmi", "local", "-t", "5"])
         );
+    }
+
+    #[test]
+    fn up_args_all() {
+        let o = UpOptions {
+            detach: true,
+            build: true,
+            force_recreate: true,
+            services: vec!["web".into()],
+        };
+        assert_eq!(
+            up_args(&o),
+            s(&["-d", "--build", "--force-recreate", "web"])
+        );
+    }
+
+    #[test]
+    fn up_args_default() {
+        assert!(up_args(&UpOptions::default()).is_empty());
     }
 
     #[test]

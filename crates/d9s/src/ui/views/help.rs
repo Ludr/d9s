@@ -8,7 +8,7 @@ use crate::ui::app::{Screen, ViewKind};
 use crate::ui::keys::{GLOBAL, hints};
 
 /// Keys of the Compose view that run the `docker compose` CLI.
-pub const COMPOSE_CLI_KEYS: [&str; 4] = ["u", "D", "p", "b"];
+pub const COMPOSE_CLI_KEYS: [&str; 6] = ["u", "R", "d", "D", "p", "b"];
 
 /// `compose_unavailable`: why Compose CLI keys don't work, if they don't.
 pub fn render(
