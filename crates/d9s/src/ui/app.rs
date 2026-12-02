@@ -1,0 +1,639 @@
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use crate::config::Config;
+use crate::docker::actions::Action;
+use crate::store::compose::ProjectKey;
+use crate::store::{ConnState, Kind, Store, StoreUpdate};
+use crate::ui::command::{Command, completions, parse_command};
+use crate::ui::keys;
+use crate::ui::table::{ListRow, filter_rows, render_table};
+pub use crate::ui::views::dialog::{Dialog, DialogAction, DialogOutcome};
+use crate::ui::views::{self, help};
+
+const STATUS_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    Containers { project: Option<ProjectKey> },
+    Compose,
+    Images,
+    Volumes,
+    Networks,
+    Contexts,
+}
+
+impl ViewKind {
+    pub fn from_name(s: &str) -> Option<Self> {
+        match parse_command(s)? {
+            Command::View(v) => Some(v),
+            Command::Prune => None,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            ViewKind::Containers { project: None } => "containers".into(),
+            ViewKind::Containers { project: Some(p) } => format!("containers ({})", p.name),
+            ViewKind::Compose => "compose".into(),
+            ViewKind::Images => "images".into(),
+            ViewKind::Volumes => "volumes".into(),
+            ViewKind::Networks => "networks".into(),
+            ViewKind::Contexts => "contexts".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogTarget {
+    Container(String),
+    Project(ProjectKey),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Screen {
+    List(ViewKind),
+    ContainerDetail { id: String, raw: bool },
+    Detail { kind: Kind, id: String },
+    Logs(LogTarget),
+    Output(usize),
+    Help,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mode {
+    Normal,
+    Command(String),
+    Filter(String),
+    Dialog(Dialog),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    None,
+    Quit,
+    Dispatch(Action),
+    OpenShell(String),
+    SwitchContext(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub text: String,
+    pub error: bool,
+    pub at: Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EngineInfo {
+    pub context: Option<String>,
+    pub host: String,
+    pub version: Option<String>,
+}
+
+/// Messages from background tasks other than store updates.
+#[derive(Debug)]
+pub enum AppMsg {
+    Status { text: String, error: bool },
+    EngineVersion(String),
+}
+
+pub struct App {
+    pub config: Config,
+    pub nav: Vec<Screen>,
+    pub mode: Mode,
+    pub filters: HashMap<ViewKind, String>,
+    pub selected: HashMap<ViewKind, usize>,
+    pub status: Option<Status>,
+    pub store: Store,
+    pub engine: EngineInfo,
+    pub dirty: bool,
+}
+
+impl App {
+    pub fn new(config: &Config) -> Self {
+        let start = ViewKind::from_name(&config.default_view)
+            .unwrap_or(ViewKind::Containers { project: None });
+        Self {
+            config: config.clone(),
+            nav: vec![Screen::List(start)],
+            mode: Mode::Normal,
+            filters: HashMap::new(),
+            selected: HashMap::new(),
+            status: None,
+            store: Store::default(),
+            engine: EngineInfo::default(),
+            dirty: true,
+        }
+    }
+
+    pub fn screen(&self) -> &Screen {
+        self.nav.last().expect("nav is never empty")
+    }
+
+    pub fn push(&mut self, s: Screen) {
+        self.nav.push(s);
+        self.dirty = true;
+    }
+
+    pub fn pop(&mut self) {
+        if self.nav.len() > 1 {
+            self.nav.pop();
+            self.dirty = true;
+        }
+    }
+
+    /// Replace the whole stack with one list view (`:` commands, context switch).
+    pub fn goto(&mut self, v: ViewKind) {
+        self.nav = vec![Screen::List(v)];
+        self.dirty = true;
+    }
+
+    pub fn set_status(&mut self, text: impl Into<String>, error: bool) {
+        self.status = Some(Status {
+            text: text.into(),
+            error,
+            at: Instant::now(),
+        });
+        self.dirty = true;
+    }
+
+    pub fn filter_of(&self, v: &ViewKind) -> &str {
+        self.filters.get(v).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn current_view(&self) -> Option<&ViewKind> {
+        match self.screen() {
+            Screen::List(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The filtered rows of a list view.
+    pub fn visible_rows(&self, v: &ViewKind) -> Vec<ListRow> {
+        filter_rows(views::list_spec(self, v).rows, self.filter_of(v))
+    }
+
+    pub fn selected_index(&self, v: &ViewKind) -> usize {
+        self.selected.get(v).copied().unwrap_or(0)
+    }
+
+    /// Id of the selected row in the current list view.
+    pub fn selected_id(&self) -> Option<String> {
+        let v = self.current_view()?;
+        let rows = self.visible_rows(v);
+        rows.get(self.selected_index(v).min(rows.len().saturating_sub(1)))
+            .map(|r| r.id.clone())
+    }
+
+    pub fn on_update(&mut self, u: StoreUpdate) {
+        self.store.apply(u);
+        self.dirty = true;
+    }
+
+    pub fn on_msg(&mut self, m: AppMsg) {
+        match m {
+            AppMsg::Status { text, error } => self.set_status(text, error),
+            AppMsg::EngineVersion(v) => {
+                self.engine.version = Some(v);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Called about once a second: expire the status line, refresh relative times.
+    pub fn on_tick(&mut self) {
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.at.elapsed() > STATUS_TTL)
+        {
+            self.status = None;
+        }
+        self.dirty = true;
+    }
+
+    pub fn handle_key(&mut self, k: KeyEvent) -> Effect {
+        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+            return Effect::Quit;
+        }
+        self.dirty = true;
+        match std::mem::replace(&mut self.mode, Mode::Normal) {
+            Mode::Command(buf) => self.key_command(buf, k),
+            Mode::Filter(buf) => self.key_filter(buf, k),
+            Mode::Dialog(mut d) => match d.handle_key(k) {
+                DialogOutcome::Pending => {
+                    self.mode = Mode::Dialog(d);
+                    Effect::None
+                }
+                DialogOutcome::Cancelled => Effect::None,
+                DialogOutcome::Confirmed => self.confirm_dialog(d),
+            },
+            Mode::Normal => self.key_normal(k),
+        }
+    }
+
+    fn confirm_dialog(&mut self, d: Dialog) -> Effect {
+        match views::dialog_effect(self, d) {
+            Some(e) => e,
+            None => Effect::None,
+        }
+    }
+
+    fn key_command(&mut self, mut buf: String, k: KeyEvent) -> Effect {
+        match k.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter => match parse_command(&buf) {
+                Some(Command::View(v)) => self.goto(v),
+                Some(Command::Prune) => return views::open_prune(self),
+                None if buf.trim().is_empty() => {}
+                None => self.set_status(format!("unknown command: {}", buf.trim()), true),
+            },
+            KeyCode::Tab => {
+                let c = completions(&buf);
+                if let Some(first) = c.first() {
+                    buf = first.to_string();
+                }
+                self.mode = Mode::Command(buf);
+            }
+            KeyCode::Backspace => {
+                buf.pop();
+                self.mode = Mode::Command(buf);
+            }
+            KeyCode::Char(c) => {
+                buf.push(c);
+                self.mode = Mode::Command(buf);
+            }
+            _ => self.mode = Mode::Command(buf),
+        }
+        Effect::None
+    }
+
+    fn key_filter(&mut self, mut buf: String, k: KeyEvent) -> Effect {
+        let Some(v) = self.current_view().cloned() else {
+            return Effect::None;
+        };
+        match k.code {
+            KeyCode::Esc => {
+                self.filters.remove(&v);
+                return Effect::None;
+            }
+            KeyCode::Enter => return Effect::None,
+            KeyCode::Backspace => {
+                buf.pop();
+            }
+            KeyCode::Char(c) => buf.push(c),
+            _ => {}
+        }
+        self.filters.insert(v.clone(), buf.clone());
+        self.selected.insert(v, 0);
+        self.mode = Mode::Filter(buf);
+        Effect::None
+    }
+
+    fn key_normal(&mut self, k: KeyEvent) -> Effect {
+        match k.code {
+            KeyCode::Char(':') => {
+                self.mode = Mode::Command(String::new());
+                return Effect::None;
+            }
+            KeyCode::Char('?') => {
+                if self.screen() != &Screen::Help {
+                    self.push(Screen::Help);
+                }
+                return Effect::None;
+            }
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if let Some(v) = self.current_view().cloned()
+                    && k.code == KeyCode::Esc
+                    && !self.filter_of(&v).is_empty()
+                {
+                    self.filters.remove(&v);
+                    return Effect::None;
+                }
+                if let Some(e) = views::on_back(self) {
+                    return e;
+                }
+                self.pop();
+                return Effect::None;
+            }
+            _ => {}
+        }
+        if let Some(v) = self.current_view().cloned() {
+            if k.code == KeyCode::Char('/') {
+                self.mode = Mode::Filter(self.filter_of(&v).to_string());
+                return Effect::None;
+            }
+            if self.move_selection(&v, k) {
+                return Effect::None;
+            }
+        }
+        views::on_key(self, k).unwrap_or(Effect::None)
+    }
+
+    /// Up/down/j/k/g/G/page keys on a list. Returns true if handled.
+    fn move_selection(&mut self, v: &ViewKind, k: KeyEvent) -> bool {
+        let len = self.visible_rows(v).len();
+        let cur = self.selected_index(v).min(len.saturating_sub(1));
+        let last = len.saturating_sub(1);
+        let next = match k.code {
+            KeyCode::Up | KeyCode::Char('k') => cur.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => (cur + 1).min(last),
+            KeyCode::Home | KeyCode::Char('g') => 0,
+            KeyCode::End | KeyCode::Char('G') => last,
+            KeyCode::PageUp => cur.saturating_sub(20),
+            KeyCode::PageDown => (cur + 20).min(last),
+            _ => return false,
+        };
+        self.selected.insert(v.clone(), next);
+        true
+    }
+
+    pub fn render(&mut self, f: &mut Frame) {
+        let [header, body, footer] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+        ])
+        .areas(f.area());
+        self.render_header(f, header);
+        let screen = self.screen().clone();
+        match &screen {
+            Screen::List(v) => {
+                let mut spec = views::list_spec(self, v);
+                spec.rows = filter_rows(spec.rows, self.filter_of(v));
+                let sel = self
+                    .selected_index(v)
+                    .min(spec.rows.len().saturating_sub(1));
+                self.selected.insert(v.clone(), sel);
+                render_table(f, body, &spec, sel);
+                views::after_list_render(self, v, &spec, sel, body);
+            }
+            Screen::Help => {
+                let under = self.nav.iter().rev().nth(1).cloned();
+                help::render(f, body, under.as_ref());
+            }
+            other => views::render_screen(self, f, body, other),
+        }
+        self.render_footer(f, footer);
+        if let Mode::Dialog(d) = &self.mode {
+            d.render(f, f.area());
+        }
+    }
+
+    fn render_header(&self, f: &mut Frame, area: Rect) {
+        let (dot, conn) = match &self.store.conn {
+            ConnState::Connected => (
+                Span::styled("●", Style::new().green()),
+                "connected".to_string(),
+            ),
+            ConnState::Connecting => (
+                Span::styled("●", Style::new().yellow()),
+                "connecting…".to_string(),
+            ),
+            ConnState::Disconnected { .. } => (
+                Span::styled("●", Style::new().red()),
+                "disconnected — retrying".to_string(),
+            ),
+        };
+        let sep = || Span::styled(" │ ", Style::new().dark_gray());
+        let mut l1 = vec![
+            Span::styled(" d9s", Style::new().bold().cyan()),
+            sep(),
+            Span::raw("ctx: "),
+            Span::styled(
+                self.engine.context.clone().unwrap_or_else(|| "-".into()),
+                Style::new().bold().yellow(),
+            ),
+            sep(),
+            Span::raw(self.engine.host.clone()),
+            sep(),
+            dot,
+            Span::raw(format!(" {conn}")),
+        ];
+        if let Some(v) = &self.engine.version {
+            l1.push(sep());
+            l1.push(Span::raw(format!("Docker {v}")));
+        }
+        let crumbs: Vec<String> = self.nav.iter().map(screen_title).collect();
+        let mut l2 = vec![Span::styled(
+            format!(" {}", crumbs.join(" › ")),
+            Style::new().bold(),
+        )];
+        if let Some(v) = self.current_view() {
+            let flt = self.filter_of(v);
+            if !flt.is_empty() {
+                l2.push(Span::styled(format!("  /{flt}"), Style::new().magenta()));
+            }
+            l2.push(Span::styled(
+                format!("  [{}]", self.visible_rows(v).len()),
+                Style::new().dark_gray(),
+            ));
+        }
+        f.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), area);
+    }
+
+    fn render_footer(&self, f: &mut Frame, area: Rect) {
+        let line = match &self.mode {
+            Mode::Command(b) => {
+                let hint = completions(b)
+                    .into_iter()
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Line::from(vec![
+                    Span::styled(format!(":{b}"), Style::new().bold()),
+                    Span::styled(format!("   {hint}"), Style::new().dark_gray()),
+                ])
+            }
+            Mode::Filter(b) => {
+                Line::from(Span::styled(format!("/{b}"), Style::new().bold().magenta()))
+            }
+            _ => match &self.status {
+                Some(s) => Line::from(Span::styled(
+                    format!(" {}", s.text),
+                    if s.error {
+                        Style::new().red().bold()
+                    } else {
+                        Style::new().green()
+                    },
+                )),
+                None => {
+                    let mut spans = vec![];
+                    for (k, d) in keys::hints(self.screen())
+                        .into_iter()
+                        .chain(keys::GLOBAL.iter().copied())
+                    {
+                        spans.push(Span::styled(format!(" <{k}>"), Style::new().yellow()));
+                        spans.push(Span::styled(format!(" {d}"), Style::new().dark_gray()));
+                    }
+                    Line::from(spans)
+                }
+            },
+        };
+        f.render_widget(Paragraph::new(line), area);
+    }
+}
+
+fn screen_title(s: &Screen) -> String {
+    match s {
+        Screen::List(v) => v.title(),
+        Screen::ContainerDetail { raw: false, .. } => "summary".into(),
+        Screen::ContainerDetail { raw: true, .. } => "inspect".into(),
+        Screen::Detail { .. } => "details".into(),
+        Screen::Logs(_) => "logs".into(),
+        Screen::Output(_) => "output".into(),
+        Screen::Help => "help".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    pub fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+    pub fn code(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+    fn app() -> App {
+        App::new(&Config::default())
+    }
+
+    #[test]
+    fn starts_on_default_view() {
+        assert_eq!(
+            app().nav,
+            [Screen::List(ViewKind::Containers { project: None })]
+        );
+        let c = Config {
+            default_view: "images".into(),
+            ..Default::default()
+        };
+        assert_eq!(App::new(&c).nav, [Screen::List(ViewKind::Images)]);
+    }
+
+    #[test]
+    fn esc_and_q_pop_but_not_past_root() {
+        let mut a = app();
+        a.push(Screen::ContainerDetail {
+            id: "x".into(),
+            raw: false,
+        });
+        assert!(matches!(a.handle_key(key('q')), Effect::None));
+        assert_eq!(a.nav.len(), 1);
+        a.push(Screen::ContainerDetail {
+            id: "x".into(),
+            raw: false,
+        });
+        a.handle_key(code(KeyCode::Esc));
+        assert_eq!(a.nav.len(), 1);
+        assert!(matches!(a.handle_key(key('q')), Effect::None));
+        assert!(matches!(a.handle_key(code(KeyCode::Esc)), Effect::None));
+        assert_eq!(a.nav.len(), 1);
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_anywhere() {
+        let mut a = app();
+        assert!(matches!(a.handle_key(ctrl('c')), Effect::Quit));
+        a.mode = Mode::Filter("x".into());
+        assert!(matches!(a.handle_key(ctrl('c')), Effect::Quit));
+        a.mode = Mode::Command("ima".into());
+        assert!(matches!(a.handle_key(ctrl('c')), Effect::Quit));
+        a.mode = Mode::Dialog(Dialog::confirm("Delete?", vec![], DialogAction::None));
+        assert!(matches!(a.handle_key(ctrl('c')), Effect::Quit));
+    }
+
+    #[test]
+    fn colon_enters_command_mode_and_enter_switches_view() {
+        let mut a = app();
+        a.handle_key(key(':'));
+        assert!(matches!(a.mode, Mode::Command(_)));
+        for c in "projects".chars() {
+            a.handle_key(key(c));
+        }
+        a.handle_key(code(KeyCode::Enter));
+        assert!(matches!(a.mode, Mode::Normal));
+        assert_eq!(a.nav, [Screen::List(ViewKind::Compose)]);
+    }
+
+    #[test]
+    fn unknown_command_sets_error_status() {
+        let mut a = app();
+        a.handle_key(key(':'));
+        a.handle_key(key('x'));
+        a.handle_key(code(KeyCode::Enter));
+        assert!(a.status.as_ref().unwrap().text.contains("unknown command"));
+        assert_eq!(
+            a.nav,
+            [Screen::List(ViewKind::Containers { project: None })]
+        );
+    }
+
+    #[test]
+    fn colon_q_does_not_quit() {
+        let mut a = app();
+        a.handle_key(key(':'));
+        a.handle_key(key('q'));
+        assert!(matches!(a.handle_key(code(KeyCode::Enter)), Effect::None));
+    }
+
+    #[test]
+    fn slash_filters_current_view_and_esc_clears() {
+        let mut a = app();
+        let v = ViewKind::Containers { project: None };
+        a.handle_key(key('/'));
+        a.handle_key(key('w'));
+        a.handle_key(key('e'));
+        assert_eq!(a.filter_of(&v), "we");
+        a.handle_key(code(KeyCode::Enter));
+        assert!(matches!(a.mode, Mode::Normal));
+        assert_eq!(a.filter_of(&v), "we");
+        // esc in normal mode with an active filter clears it before navigating back
+        a.handle_key(code(KeyCode::Esc));
+        assert_eq!(a.filter_of(&v), "");
+        a.handle_key(key('/'));
+        a.handle_key(key('z'));
+        a.handle_key(code(KeyCode::Esc));
+        assert_eq!(a.filter_of(&v), "");
+        assert!(matches!(a.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn question_mark_opens_help() {
+        let mut a = app();
+        a.handle_key(key('?'));
+        assert_eq!(a.nav.last(), Some(&Screen::Help));
+        a.handle_key(key('q'));
+        assert_eq!(a.nav.len(), 1);
+    }
+
+    #[test]
+    fn renders_header_with_context() {
+        let mut a = app();
+        a.engine = EngineInfo {
+            context: Some("colima".into()),
+            host: "unix:///c.sock".into(),
+            version: Some("28.1".into()),
+        };
+        let text = crate::ui::testing::render_to_string(&mut a, 100, 10);
+        assert!(
+            text.contains("colima") && text.contains("unix:///c.sock"),
+            "{text}"
+        );
+    }
+}

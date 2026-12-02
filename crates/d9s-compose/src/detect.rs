@@ -69,15 +69,15 @@ impl Compose {
                 );
             }
         }
-        if let Some(out) = run_ok(standalone.as_ref(), &["version", "--short"]).await {
-            if let Some(version) = parse_version(out.trim()) {
-                return Self::checked(
-                    standalone.as_ref().into(),
-                    vec![],
-                    Flavor::Standalone,
-                    version,
-                );
-            }
+        if let Some(out) = run_ok(standalone.as_ref(), &["version", "--short"]).await
+            && let Some(version) = parse_version(out.trim())
+        {
+            return Self::checked(
+                standalone.as_ref().into(),
+                vec![],
+                Flavor::Standalone,
+                version,
+            );
         }
         Err(Error::NotFound)
     }

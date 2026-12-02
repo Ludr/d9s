@@ -1,10 +1,165 @@
+// Build-out in progress: some items are wired up by later tasks. Removed at the end of v1.
+#![allow(dead_code)]
+
 mod cli;
 mod config;
 mod docker;
 mod store;
+mod ui;
 
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::Context;
 use clap::Parser;
+use crossterm::event::{Event, EventStream, KeyEventKind};
+use futures::StreamExt;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
-fn main() {
-    let _args = cli::Args::parse();
+use crate::docker::api::BollardApi;
+use crate::docker::endpoint::{Endpoint, ResolveInput, resolve};
+use crate::docker::watcher::{WatcherConfig, run_watcher};
+use crate::store::StoreUpdate;
+use crate::ui::app::{App, AppMsg, Effect, ViewKind};
+
+fn main() -> anyhow::Result<()> {
+    let args = cli::Args::parse();
+    let _log_guard = init_logging(args.log_file.clone());
+    let config = config::load(args.config.as_deref()).context("loading config")?;
+    let rt = tokio::runtime::Runtime::new()?;
+    ui::terminal::install_panic_hook();
+    let mut term = ui::terminal::setup()?;
+    let result = rt.block_on(run(&mut term, &args, config));
+    ui::terminal::restore()?;
+    result
+}
+
+fn init_logging(path: Option<PathBuf>) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let path = path.or_else(|| dirs::data_local_dir().map(|d| d.join("d9s").join("d9s.log")))?;
+    let dir = path.parent()?.to_path_buf();
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = tracing_appender::rolling::never(dir, path.file_name()?);
+    let (writer, guard) = tracing_appender::non_blocking(file);
+    tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("D9S_LOG")
+                .unwrap_or_else(|_| "d9s=info".into()),
+        )
+        .init();
+    Some(guard)
+}
+
+/// Everything tied to the current Docker engine; replaced on context switch.
+pub struct Session {
+    pub endpoint: Endpoint,
+    pub docker: bollard::Docker,
+    pub cancel: CancellationToken,
+}
+
+pub struct Channels {
+    pub store_tx: mpsc::UnboundedSender<StoreUpdate>,
+    pub msg_tx: mpsc::UnboundedSender<AppMsg>,
+}
+
+/// Connect to an endpoint and start watching it.
+fn start_session(
+    endpoint: Endpoint,
+    ch: &Channels,
+    cfg: &config::Config,
+) -> Result<Session, String> {
+    let docker =
+        docker::connect::connect(&endpoint).map_err(|e| format!("{}: {e}", endpoint.describe()))?;
+    let cancel = CancellationToken::new();
+    let wcfg = WatcherConfig {
+        resync: Duration::from_secs(cfg.resync_seconds.max(1)),
+        ..Default::default()
+    };
+    tokio::spawn(run_watcher(
+        BollardApi(docker.clone()),
+        ch.store_tx.clone(),
+        wcfg,
+        cancel.child_token(),
+    ));
+    let (d, tx) = (docker.clone(), ch.msg_tx.clone());
+    tokio::spawn(async move {
+        if let Ok(v) = d.version().await {
+            let _ = tx.send(AppMsg::EngineVersion(v.version.unwrap_or_default()));
+        }
+    });
+    tracing::info!("connected: {}", endpoint.describe());
+    Ok(Session {
+        endpoint,
+        docker,
+        cancel,
+    })
+}
+
+async fn run(
+    term: &mut ui::terminal::Term,
+    args: &cli::Args,
+    config: config::Config,
+) -> anyhow::Result<()> {
+    let (store_tx, mut store_rx) = mpsc::unbounded_channel();
+    let (msg_tx, mut msg_rx) = mpsc::unbounded_channel();
+    let ch = Channels { store_tx, msg_tx };
+    let mut app = App::new(&config);
+    let input = ResolveInput::from_process(args);
+
+    let mut session: Option<Session> = None;
+    match resolve(&input) {
+        Ok(ep) => {
+            app.engine.context = ep.context.clone();
+            app.engine.host = ep.host.clone();
+            match start_session(ep, &ch, &config) {
+                Ok(s) => session = Some(s),
+                Err(e) => {
+                    app.goto(ViewKind::Contexts);
+                    app.set_status(e, true);
+                }
+            }
+        }
+        Err(e) => {
+            app.goto(ViewKind::Contexts);
+            app.set_status(e.to_string(), true);
+        }
+    }
+
+    let mut events = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        if app.dirty {
+            term.draw(|f| app.render(f))?;
+            app.dirty = false;
+        }
+        tokio::select! {
+            ev = events.next() => match ev {
+                Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => {
+                    match app.handle_key(k) {
+                        Effect::Quit => break,
+                        Effect::None => {}
+                        other => tracing::debug!("effect not wired yet: {other:?}"),
+                    }
+                }
+                Some(Ok(Event::Resize(..))) => app.dirty = true,
+                Some(Ok(_)) => {}
+                Some(Err(e)) => return Err(e.into()),
+                None => break,
+            },
+            Some(u) = store_rx.recv() => {
+                app.on_update(u);
+                while let Ok(u) = store_rx.try_recv() {
+                    app.on_update(u);
+                }
+            }
+            Some(m) = msg_rx.recv() => app.on_msg(m),
+            _ = tick.tick() => app.on_tick(),
+        }
+    }
+    if let Some(s) = session {
+        s.cancel.cancel();
+    }
+    Ok(())
 }

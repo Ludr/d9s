@@ -1,0 +1,185 @@
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+
+use crate::docker::actions::Action;
+
+/// What happens when a dialog is confirmed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DialogAction {
+    None,
+    Dispatch(Action),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DialogOutcome {
+    Pending,
+    Cancelled,
+    Confirmed,
+}
+
+/// A confirmation dialog. It defaults to "No".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dialog {
+    pub title: String,
+    pub body: Vec<String>,
+    pub checkboxes: Vec<(String, bool)>,
+    pub focused_yes: bool,
+    /// Index into checkboxes, or `checkboxes.len()` for the buttons.
+    pub focus: usize,
+    pub on_confirm: DialogAction,
+}
+
+impl Dialog {
+    pub fn confirm(title: impl Into<String>, body: Vec<String>, on_confirm: DialogAction) -> Self {
+        Self {
+            title: title.into(),
+            body,
+            checkboxes: vec![],
+            focused_yes: false,
+            focus: 0,
+            on_confirm,
+        }
+    }
+
+    pub fn with_checkbox(mut self, label: impl Into<String>) -> Self {
+        self.checkboxes.push((label.into(), false));
+        self.focus = 0;
+        self
+    }
+
+    pub fn checked(&self, i: usize) -> bool {
+        self.checkboxes.get(i).is_some_and(|c| c.1)
+    }
+
+    fn on_buttons(&self) -> bool {
+        self.focus >= self.checkboxes.len()
+    }
+
+    pub fn handle_key(&mut self, k: KeyEvent) -> DialogOutcome {
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => {
+                return DialogOutcome::Cancelled;
+            }
+            KeyCode::Enter if self.on_buttons() || self.checkboxes.is_empty() => {
+                return if self.focused_yes {
+                    DialogOutcome::Confirmed
+                } else {
+                    DialogOutcome::Cancelled
+                };
+            }
+            KeyCode::Enter | KeyCode::Char(' ') if !self.on_buttons() => {
+                let c = &mut self.checkboxes[self.focus];
+                c.1 = !c.1;
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                self.focus = self.focus.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.focus = (self.focus + 1).min(self.checkboxes.len())
+            }
+            KeyCode::Tab if !self.on_buttons() => self.focus += 1,
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Tab
+            | KeyCode::Char('h')
+            | KeyCode::Char('l')
+                if self.on_buttons() =>
+            {
+                self.focused_yes = !self.focused_yes;
+            }
+            _ => {}
+        }
+        DialogOutcome::Pending
+    }
+
+    pub fn render(&self, f: &mut Frame, area: Rect) {
+        let height = (self.body.len() + self.checkboxes.len() + 6) as u16;
+        let [v] = Layout::vertical([Constraint::Length(height)])
+            .flex(Flex::Center)
+            .areas(area);
+        let [r] = Layout::horizontal([Constraint::Percentage(60)])
+            .flex(Flex::Center)
+            .areas(v);
+        f.render_widget(Clear, r);
+        let mut lines: Vec<Line> = self.body.iter().map(|b| Line::from(b.as_str())).collect();
+        lines.push(Line::default());
+        for (i, (label, on)) in self.checkboxes.iter().enumerate() {
+            let s = format!("[{}] {label}", if *on { "x" } else { " " });
+            let style = if self.focus == i {
+                Style::new().reversed()
+            } else {
+                Style::new()
+            };
+            lines.push(Line::from(Span::styled(s, style)));
+        }
+        lines.push(Line::default());
+        let btn = |label: &'static str, active: bool| {
+            let focused = self.on_buttons() && active;
+            Span::styled(
+                format!(" {label} "),
+                if focused {
+                    Style::new().reversed().bold()
+                } else {
+                    Style::new()
+                },
+            )
+        };
+        lines.push(Line::from(vec![
+            btn("No", !self.focused_yes),
+            Span::raw("   "),
+            btn("Yes", self.focused_yes),
+        ]));
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(self.title.as_str())
+            .border_style(Style::new().red());
+        f.render_widget(
+            Paragraph::new(lines)
+                .block(block)
+                .wrap(Wrap { trim: false }),
+            r,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+
+    fn k(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn enter_defaults_to_no() {
+        let mut d = Dialog::confirm("Delete?", vec![], DialogAction::None);
+        assert_eq!(d.handle_key(k(KeyCode::Enter)), DialogOutcome::Cancelled);
+    }
+
+    #[test]
+    fn toggle_to_yes_then_enter_confirms() {
+        let mut d = Dialog::confirm("Delete?", vec![], DialogAction::None);
+        d.handle_key(k(KeyCode::Right));
+        assert_eq!(d.handle_key(k(KeyCode::Enter)), DialogOutcome::Confirmed);
+    }
+
+    #[test]
+    fn checkbox_space_toggles_and_down_reaches_buttons() {
+        let mut d = Dialog::confirm("Down", vec![], DialogAction::None)
+            .with_checkbox("remove volumes (-v)");
+        assert!(!d.checked(0));
+        d.handle_key(k(KeyCode::Char(' ')));
+        assert!(d.checked(0));
+        d.handle_key(k(KeyCode::Down));
+        assert_eq!(
+            d.handle_key(k(KeyCode::Enter)),
+            DialogOutcome::Cancelled,
+            "buttons still default to No"
+        );
+    }
+}

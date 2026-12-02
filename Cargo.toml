@@ -5,7 +5,7 @@ members = ["crates/d9s", "crates/d9s-compose"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Ludr/d9s"
 homepage = "https://github.com/Ludr/d9s"

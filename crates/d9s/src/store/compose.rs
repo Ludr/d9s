@@ -94,10 +94,8 @@ pub fn derive_projects(
             .labels
             .get(L_ONEOFF)
             .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-        if !oneoff {
-            if let Some(s) = c.labels.get(L_SERVICE) {
-                p.services.insert(s.clone());
-            }
+        if !oneoff && let Some(s) = c.labels.get(L_SERVICE) {
+            p.services.insert(s.clone());
         }
         if c.state == "running" {
             *running.entry(name.clone()).or_default() += 1;
