@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: check tag matches crate version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "d9s") | .version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match d9s version $version" >&2
+            exit 1
+          fi
+      - run: cargo zigbuild --release --locked -p d9s --target ${{ matrix.target }}
+      - name: package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="d9s-${GITHUB_REF_NAME}-${TARGET}.tar.gz"
+          stage=$(mktemp -d)
+          cp "target/${TARGET}/release/d9s" README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+          tar -czf "$name" -C "$stage" d9s README.md LICENSE-MIT LICENSE-APACHE
+          sha256sum "$name" > "$name.sha256"
+          echo "ARCHIVE=$name" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  publish:
+    # Off until the first release has been published by hand and Trusted Publishing is set up.
+    if: vars.PUBLISH_ENABLED == 'true'
+    needs: release
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - name: publish d9s-compose, wait for the index, publish d9s
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "d9s-compose") | .version')
+          cargo publish --locked -p d9s-compose
+          for _ in $(seq 1 30); do
+            if cargo info "d9s-compose@${version}" --registry crates-io >/dev/null 2>&1; then
+              break
+            fi
+            echo "waiting for d9s-compose ${version} in the index…"
+            sleep 10
+          done
+          cargo info "d9s-compose@${version}" --registry crates-io >/dev/null
+          cargo publish --locked -p d9s
