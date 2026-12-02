@@ -98,3 +98,83 @@ async fn query_failure_is_failed_error() {
     let e = c.ps(&d9s_compose::Target::new()).await.unwrap_err();
     assert!(matches!(e, Error::Failed { code: Some(3), .. }), "{e:?}");
 }
+
+use d9s_compose::{DownOptions, OutputLine, Stream, Target, UpOptions};
+use std::time::{Duration, Instant};
+
+async fn collect(
+    mut r: d9s_compose::RunningCommand,
+) -> (Vec<OutputLine>, Result<std::process::ExitStatus, Error>) {
+    let mut v = Vec::new();
+    while let Some(l) = r.next_line().await {
+        v.push(l);
+    }
+    (v, r.wait().await)
+}
+
+#[tokio::test]
+async fn streams_lines_in_order() {
+    let (_d, f) = fake("plugin-stream-2.29.1");
+    let c = Compose::detect_with(&f, "/nonexistent").await.unwrap();
+    let (lines, st) = collect(c.up(&Target::new(), &UpOptions::default()).unwrap()).await;
+    assert!(st.unwrap().success());
+    let out: Vec<_> = lines
+        .iter()
+        .filter(|l| l.stream == Stream::Stdout)
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(out, ["a", "c"]);
+    assert!(lines.contains(&OutputLine {
+        stream: Stream::Stderr,
+        text: "b".into()
+    }));
+}
+
+#[tokio::test]
+async fn nonzero_exit_is_failed() {
+    let (_d, f) = fake("plugin-fail-2.29.1");
+    let c = Compose::detect_with(&f, "/nonexistent").await.unwrap();
+    let (_, st) = collect(c.down(&Target::new(), &DownOptions::default()).unwrap()).await;
+    match st.unwrap_err() {
+        Error::Failed {
+            code: Some(3),
+            stderr_tail,
+            ..
+        } => assert!(stderr_tail.contains("boom")),
+        e => panic!("{e:?}"),
+    }
+}
+
+#[tokio::test]
+async fn cancel_kills() {
+    let (_d, f) = fake("plugin-hang-2.29.1");
+    let c = Compose::detect_with(&f, "/nonexistent").await.unwrap();
+    let mut r = c.pull(&Target::new(), &Default::default()).unwrap();
+    let t = Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), r.cancel())
+        .await
+        .unwrap();
+    assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn progress_flag_gated() {
+    for (ver, expect) in [("2.19.0", false), ("2.29.1", true)] {
+        let (_d, f) = fake(&format!("plugin-args-{ver}"));
+        let c = Compose::detect_with(&f, "/nonexistent").await.unwrap();
+        let (lines, _) = collect(c.build(&Target::new(), &Default::default()).unwrap()).await;
+        let args: Vec<_> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            args.windows(2).any(|w| w == ["--ansi", "never"]),
+            "{args:?}"
+        );
+        assert_eq!(
+            args.windows(2).any(|w| w == ["--progress", "plain"]),
+            expect,
+            "{ver}: {args:?}"
+        );
+        let ansi = args.iter().position(|a| *a == "--ansi").unwrap();
+        let sub = args.iter().position(|a| *a == "build").unwrap();
+        assert!(ansi < sub, "global flags must precede the subcommand");
+    }
+}
