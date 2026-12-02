@@ -73,14 +73,21 @@ pub fn on_back(_app: &mut App) -> Option<Effect> {
     None
 }
 
-/// Hook after a list renders (e.g. report visible rows for stats).
-pub fn after_list_render(
-    _app: &mut App,
-    _v: &ViewKind,
-    _spec: &ListSpec,
-    _selected: usize,
-    _area: Rect,
-) {
+/// Hook after a list renders, with the rows that are on screen.
+pub fn after_list_render(app: &mut App, v: &ViewKind, shown: &[crate::ui::table::ListRow]) {
+    app.visible_running = match v {
+        ViewKind::Containers { .. } => shown
+            .iter()
+            .filter(|r| {
+                app.store
+                    .containers
+                    .get(&r.id)
+                    .is_some_and(|c| c.state == "running")
+            })
+            .map(|r| r.id.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
 }
 
 /// Non-list screens.

@@ -61,7 +61,8 @@ pub fn filter_rows(rows: Vec<ListRow>, filter: &str) -> Vec<ListRow> {
         .collect()
 }
 
-pub fn render_table(f: &mut Frame, area: Rect, spec: &ListSpec, selected: usize) {
+/// Returns the index of the first visible row.
+pub fn render_table(f: &mut Frame, area: Rect, spec: &ListSpec, selected: usize) -> usize {
     let cols = Layout::horizontal(spec.widths.clone())
         .spacing(1)
         .split(Rect { height: 1, ..area });
@@ -84,6 +85,7 @@ pub fn render_table(f: &mut Frame, area: Rect, spec: &ListSpec, selected: usize)
     let mut state =
         TableState::default().with_selected((!spec.rows.is_empty()).then_some(selected));
     f.render_stateful_widget(table, area, &mut state);
+    state.offset()
 }
 
 #[cfg(test)]

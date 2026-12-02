@@ -245,6 +245,8 @@ pub struct App {
     pub file_exists: fn(&Path) -> bool,
     pub outputs: Vec<OutputPanel>,
     pub contexts: Vec<crate::docker::endpoint::ContextInfo>,
+    /// Running containers on screen after the last render; the main loop streams their stats.
+    pub visible_running: Vec<String>,
 }
 
 impl App {
@@ -276,6 +278,7 @@ impl App {
             file_exists: |p| p.exists(),
             outputs: Vec::new(),
             contexts: Vec::new(),
+            visible_running: Vec::new(),
         }
         .with_initial_requests()
     }
@@ -858,10 +861,13 @@ impl App {
                     .selected_index(v)
                     .min(spec.rows.len().saturating_sub(1));
                 self.selected.insert(v.clone(), sel);
-                render_table(f, body, &spec, sel);
-                views::after_list_render(self, v, &spec, sel, body);
+                let offset = render_table(f, body, &spec, sel);
+                let shown = body.height.saturating_sub(1) as usize; // minus the header row
+                let end = (offset + shown).min(spec.rows.len());
+                views::after_list_render(self, v, &spec.rows[offset.min(end)..end]);
             }
             Screen::Help => {
+                self.visible_running.clear();
                 let under = self.nav.iter().rev().nth(1).cloned();
                 let unavailable = match &self.compose {
                     ComposeAvail::Unavailable(e) => Some(e.as_str()),
@@ -869,7 +875,10 @@ impl App {
                 };
                 help::render(f, body, under.as_ref(), unavailable);
             }
-            other => views::render_screen(self, f, body, other),
+            other => {
+                self.visible_running.clear();
+                views::render_screen(self, f, body, other)
+            }
         }
         self.render_footer(f, footer);
         if let Mode::Dialog(d) = &self.mode {

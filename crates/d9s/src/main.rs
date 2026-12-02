@@ -62,6 +62,8 @@ pub struct Session {
     /// Updates from this session's watcher only, so nothing from an old engine
     /// arrives after a context switch.
     pub store_rx: mpsc::UnboundedReceiver<StoreUpdate>,
+    pub store_tx: mpsc::UnboundedSender<StoreUpdate>,
+    pub stats: docker::stats::StatsManager,
 }
 
 pub struct Channels {
@@ -92,7 +94,7 @@ fn start_session(
     };
     tokio::spawn(run_watcher(
         BollardApi(docker.clone()),
-        store_tx,
+        store_tx.clone(),
         wcfg,
         cancel.child_token(),
     ));
@@ -103,12 +105,15 @@ fn start_session(
         }
     });
     tracing::info!("connected: {}", endpoint.describe());
+    let stats = docker::stats::StatsManager::new(cancel.child_token());
     Ok(Session {
         endpoint,
         docker,
         cancel,
         logs_cancel: None,
         store_rx,
+        store_tx,
+        stats,
     })
 }
 
@@ -295,6 +300,10 @@ async fn run(
         if app.dirty {
             term.draw(|f| app.render(f))?;
             app.dirty = false;
+            if let Some(s) = session.as_mut() {
+                s.stats
+                    .set_visible(&s.docker, &app.visible_running, &s.store_tx);
+            }
         }
         tokio::select! {
             ev = events.next() => match ev {

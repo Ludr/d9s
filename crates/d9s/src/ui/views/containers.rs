@@ -234,6 +234,33 @@ mod tests {
     }
 
     #[test]
+    fn render_reports_visible_running_ids() {
+        let rows: Vec<_> = (0..40)
+            .map(|i| {
+                row(
+                    &format!("id{i:02}"),
+                    &format!("c{i:02}"),
+                    if i % 2 == 0 { "running" } else { "exited" },
+                    "Up",
+                )
+            })
+            .collect();
+        let mut a = app_with(rows);
+        // 20 lines: 2 header + 1 footer + 1 table header → 16 visible rows (c00..c15)
+        crate::ui::testing::render_to_string(&mut a, 120, 20);
+        let want: Vec<String> = (0..16).step_by(2).map(|i| format!("id{i:02}")).collect();
+        assert_eq!(a.visible_running, want);
+        // select the last row: the window scrolls to c24..c39
+        a.handle_key(key('G'));
+        crate::ui::testing::render_to_string(&mut a, 120, 20);
+        let want: Vec<String> = (24..40).step_by(2).map(|i| format!("id{i:02}")).collect();
+        assert_eq!(a.visible_running, want);
+        a.goto(ViewKind::Images);
+        crate::ui::testing::render_to_string(&mut a, 120, 20);
+        assert!(a.visible_running.is_empty(), "other views stop stats");
+    }
+
+    #[test]
     fn keys_on_empty_list_do_nothing() {
         let mut a = app_with(vec![]);
         assert_eq!(a.handle_key(key('r')), Effect::None);

@@ -5,4 +5,5 @@ pub mod endpoint;
 pub mod inspect;
 pub mod logs;
 pub mod shell;
+pub mod stats;
 pub mod watcher;
