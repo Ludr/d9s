@@ -1,12 +1,13 @@
 ---
 source: crates/d9s/src/ui/views/compose.rs
+assertion_line: 301
 expression: "crate::ui::testing::render_to_string(&mut a, 120, 8)"
 ---
  d9s │ ctx: - │ unix:///test.sock │ ● connecting…                                                                       
- compose  [3]                                                                                                           
-NAME                STATUS                SERVICES                      CONFIG FILES        WORKING DIR                 
-blog                down                                                compose.yaml        /home/me/blog               
-old                 compose file missing                                compose.yaml        /gone/old                   
-shop                running 2/3           db, web, worker               compose.yaml        /home/me/shop               
-                                                                                                                        
- <enter> containers <l> logs <u> up <D> down <p> pull <b> build <r> restart <x> start/stop <ctrl+d> forget <:> command <
+┌───────────────────────────────────────────────────── compose[3] ─────────────────────────────────────────────────────┐
+│NAME                STATUS                SERVICES                     CONFIG FILES       WORKING DIR                 │
+│blog                down                                               compose.yaml       /home/me/blog               │
+│old                 compose file missing                               compose.yaml       /gone/old                   │
+│shop                running 2/3           db, web, worker              compose.yaml       /home/me/shop               │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  <compose>   <enter> containers <l> logs <u> up <D> down <p> pull <b> build <r> restart <x> start/stop <ctrl+d> forget

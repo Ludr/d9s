@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -15,6 +15,7 @@ use crate::docker::actions::ComposeOp;
 use crate::store::compose::{L_PROJECT, L_SERVICE, Project, ProjectKey, derive_projects};
 use crate::store::remembered::Remembered;
 use crate::store::{ConnState, Kind, Store, StoreUpdate};
+use crate::ui::chrome;
 use crate::ui::command::{Command, completions, parse_command};
 use crate::ui::keys;
 use crate::ui::table::{ListRow, filter_rows, render_table};
@@ -897,18 +898,27 @@ impl App {
     }
 
     pub fn render(&mut self, f: &mut Frame) {
-        let [header, body, footer] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Fill(1),
-            Constraint::Length(1),
-        ])
-        .areas(f.area());
-        self.render_header(f, header);
+        let a = chrome::areas(f.area());
         let screen = self.screen().clone();
+        let hints = chrome::all_hints(&screen);
+        let info = self.header_info();
+        if a.big {
+            chrome::render_big_header(f, a.header, &info, &hints);
+        } else {
+            chrome::render_compact_header(f, a.header, &info);
+        }
+        let body = a.inner;
         match &screen {
             Screen::List(v) => {
                 let mut spec = views::list_spec(self, v);
                 spec.rows = filter_rows(spec.rows, self.filter_of(v));
+                chrome::render_frame(
+                    f,
+                    a.frame,
+                    &v.title(),
+                    Some(spec.rows.len()),
+                    self.filter_of(v),
+                );
                 let sel = self.selection_in(v, &spec.rows);
                 self.set_selection(v, &spec.rows, sel);
                 let offset = render_table(f, body, &spec, sel);
@@ -917,6 +927,7 @@ impl App {
                 views::after_list_render(self, v, &spec.rows[offset.min(end)..end]);
             }
             Screen::Help => {
+                chrome::render_frame(f, a.frame, "help", None, "");
                 self.visible_running.clear();
                 let under = self.nav.iter().rev().nth(1).cloned();
                 let unavailable = match &self.compose {
@@ -926,107 +937,63 @@ impl App {
                 help::render(f, body, under.as_ref(), unavailable);
             }
             other => {
+                chrome::render_frame(f, a.frame, &screen_title(other), None, "");
                 self.visible_running.clear();
                 views::render_screen(self, f, body, other)
             }
         }
-        self.render_footer(f, footer);
+        self.render_footer(f, a.footer, if a.big { &[] } else { &hints });
         if let Mode::Dialog(d) = &self.mode {
             d.render(f, f.area());
         }
     }
 
-    fn render_header(&self, f: &mut Frame, area: Rect) {
-        let (dot, conn) = match &self.store.conn {
-            ConnState::Connected => (
-                Span::styled("●", Style::new().green()),
-                "connected".to_string(),
-            ),
-            ConnState::Connecting => (
-                Span::styled("●", Style::new().yellow()),
-                "connecting…".to_string(),
-            ),
-            ConnState::Disconnected { .. } => (
-                Span::styled("●", Style::new().red()),
-                "disconnected — retrying".to_string(),
-            ),
-        };
-        let sep = || Span::styled(" │ ", Style::new().dark_gray());
-        let mut l1 = vec![
-            Span::styled(" d9s", Style::new().bold().cyan()),
-            sep(),
-            Span::raw("ctx: "),
-            Span::styled(
-                self.engine.context.clone().unwrap_or_else(|| "-".into()),
-                Style::new().bold().yellow(),
-            ),
-            sep(),
-            Span::raw(self.engine.host.clone()),
-            sep(),
-            dot,
-            Span::raw(format!(" {conn}")),
-        ];
-        if let Some(v) = &self.engine.version {
-            l1.push(sep());
-            l1.push(Span::raw(format!("Docker {v}")));
-        }
-        let crumbs: Vec<String> = self.nav.iter().map(screen_title).collect();
-        let mut l2 = vec![Span::styled(
-            format!(" {}", crumbs.join(" › ")),
-            Style::new().bold(),
-        )];
-        if let Some(v) = self.current_view() {
-            let flt = self.filter_of(v);
-            if !flt.is_empty() {
-                l2.push(Span::styled(format!("  /{flt}"), Style::new().magenta()));
+    fn header_info(&self) -> chrome::Info<'_> {
+        let status = match &self.store.conn {
+            ConnState::Connected => Span::styled("● connected", Style::new().green()),
+            ConnState::Connecting => Span::styled("● connecting…", Style::new().yellow()),
+            ConnState::Disconnected { .. } => {
+                Span::styled("● disconnected — retrying", Style::new().red())
             }
-            l2.push(Span::styled(
-                format!("  [{}]", self.visible_rows(v).len()),
-                Style::new().dark_gray(),
-            ));
+        };
+        chrome::Info {
+            context: self.engine.context.as_deref().unwrap_or("-"),
+            host: &self.engine.host,
+            docker: self.engine.version.as_deref().unwrap_or(""),
+            status,
         }
-        f.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), area);
     }
 
-    fn render_footer(&self, f: &mut Frame, area: Rect) {
-        let line = match &self.mode {
+    /// Breadcrumbs, then the prompt, the status, or (short terminals only) the key hints.
+    fn render_footer(&self, f: &mut Frame, area: Rect, hints: &[keys::Hint]) {
+        let titles: Vec<String> = self.nav.iter().map(screen_title).collect();
+        let mut spans = chrome::crumbs(&titles);
+        match &self.mode {
             Mode::Command(b) => {
                 let hint = completions(b)
                     .into_iter()
                     .take(6)
                     .collect::<Vec<_>>()
                     .join(" ");
-                Line::from(vec![
-                    Span::styled(format!(":{b}"), Style::new().bold()),
-                    Span::styled(format!("   {hint}"), Style::new().dark_gray()),
-                ])
+                spans.push(Span::styled(format!(":{b}"), Style::new().bold()));
+                spans.push(Span::styled(format!("   {hint}"), Style::new().dark_gray()));
             }
             Mode::Filter(b) => {
-                Line::from(Span::styled(format!("/{b}"), Style::new().bold().magenta()))
+                spans.push(Span::styled(format!("/{b}"), Style::new().bold().magenta()));
             }
             _ => match &self.status {
-                Some(s) => Line::from(Span::styled(
-                    format!(" {}", s.text),
+                Some(s) => spans.push(Span::styled(
+                    s.text.clone(),
                     if s.error {
                         Style::new().red().bold()
                     } else {
                         Style::new().green()
                     },
                 )),
-                None => {
-                    let mut spans = vec![];
-                    for (k, d) in keys::hints(self.screen())
-                        .into_iter()
-                        .chain(keys::GLOBAL.iter().copied())
-                    {
-                        spans.push(Span::styled(format!(" <{k}>"), Style::new().yellow()));
-                        spans.push(Span::styled(format!(" {d}"), Style::new().dark_gray()));
-                    }
-                    Line::from(spans)
-                }
+                None => spans.extend(chrome::hint_spans(hints)),
             },
-        };
-        f.render_widget(Paragraph::new(line), area);
+        }
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 }
 

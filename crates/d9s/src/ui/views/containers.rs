@@ -186,6 +186,80 @@ mod tests {
     }
 
     #[test]
+    fn tall_terminal_gets_big_header_with_logo_info_and_hints() {
+        let mut a = app_with(vec![
+            row("1", "api", "running", "Up"),
+            row("2", "web", "running", "Up"),
+        ]);
+        a.engine.context = Some("colima".into());
+        a.engine.version = Some("29.5.2".into());
+        let t = crate::ui::testing::render_to_string(&mut a, 140, 30);
+        let lines: Vec<&str> = t.lines().collect();
+        assert!(
+            lines[0..6]
+                .iter()
+                .any(|l| l.contains("Context:") && l.contains("colima")),
+            "{t}"
+        );
+        assert!(
+            lines[0..6]
+                .iter()
+                .any(|l| l.contains("Docker:") && l.contains("29.5.2")),
+            "{t}"
+        );
+        assert!(
+            lines[0..6]
+                .iter()
+                .any(|l| l.contains("<l>") && l.contains("logs")),
+            "hints in header:\n{t}"
+        );
+        assert!(
+            lines[0..6].iter().any(|l| l.contains("|____/")),
+            "logo:\n{t}"
+        );
+        // the view is framed, with its title and count in the top border
+        let top = lines.iter().find(|l| l.contains("containers")).unwrap();
+        assert!(top.contains('┌') && top.contains("[2]"), "{top}");
+        assert!(lines.iter().any(|l| l.contains('└')), "{t}");
+        // breadcrumbs at the bottom
+        assert!(lines.last().unwrap().contains("<containers>"), "{t}");
+    }
+
+    #[test]
+    fn long_engine_host_is_cut_before_the_hints() {
+        let mut a = app_with(vec![row("1", "api", "running", "Up")]);
+        a.engine.host = "unix:///very/long/path/to/some/engine/that/never/ends/docker.sock".into();
+        let t = crate::ui::testing::render_to_string(&mut a, 140, 30);
+        let engine = t.lines().find(|l| l.contains("Engine:")).unwrap();
+        assert!(
+            engine.contains("…  "),
+            "cut with a gap before the hints: {engine:?}"
+        );
+        assert!(engine.contains("<l>"), "{engine:?}");
+    }
+
+    #[test]
+    fn short_terminal_keeps_a_one_line_header_and_footer_hints() {
+        let mut a = app_with(vec![row("1", "api", "running", "Up")]);
+        let t = crate::ui::testing::render_to_string(&mut a, 140, 12);
+        assert!(!t.contains("|____/"), "no logo when short:\n{t}");
+        assert!(t.lines().next().unwrap().contains("d9s"), "{t}");
+        assert!(t.contains('┌') && t.contains("api"), "{t}");
+        assert!(
+            t.lines().last().unwrap().contains("<l>"),
+            "hints in footer:\n{t}"
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_drops_the_logo_before_the_hints() {
+        let mut a = app_with(vec![row("1", "api", "running", "Up")]);
+        let t = crate::ui::testing::render_to_string(&mut a, 70, 30);
+        assert!(!t.contains("|____/"), "{t}");
+        assert!(t.contains("Context:"), "{t}");
+    }
+
+    #[test]
     fn selection_stays_on_the_same_container_when_rows_shift() {
         let mut a = app_with(vec![
             row("1", "api", "running", "Up"),
@@ -272,14 +346,14 @@ mod tests {
             })
             .collect();
         let mut a = app_with(rows);
-        // 20 lines: 2 header + 1 footer + 1 table header → 16 visible rows (c00..c15)
+        // 20 lines: 1 header + 2 frame borders + 1 footer + 1 table header → 15 visible rows (c00..c14)
         crate::ui::testing::render_to_string(&mut a, 120, 20);
-        let want: Vec<String> = (0..16).step_by(2).map(|i| format!("id{i:02}")).collect();
+        let want: Vec<String> = (0..15).step_by(2).map(|i| format!("id{i:02}")).collect();
         assert_eq!(a.visible_running, want);
-        // select the last row: the window scrolls to c24..c39
+        // select the last row: the window scrolls to c25..c39
         a.handle_key(key('G'));
         crate::ui::testing::render_to_string(&mut a, 120, 20);
-        let want: Vec<String> = (24..40).step_by(2).map(|i| format!("id{i:02}")).collect();
+        let want: Vec<String> = (26..40).step_by(2).map(|i| format!("id{i:02}")).collect();
         assert_eq!(a.visible_running, want);
         a.goto(ViewKind::Images);
         crate::ui::testing::render_to_string(&mut a, 120, 20);
