@@ -125,8 +125,6 @@ pub struct Bulk {
     pub endpoint: Option<Endpoint>,
     pub items: Vec<Item>,
     pub limit: usize,
-    /// The totals in the frame title were dismissed (bulk mode turned off).
-    pub totals_hidden: bool,
 }
 
 impl Bulk {
@@ -200,15 +198,6 @@ impl Bulk {
             .find(|it| it.name == name)
             .map(|it| &it.state)
     }
-
-    /// A project acted on singly loses its ✗ / cancelled mark.
-    pub fn clear_mark(&mut self, name: &str) {
-        for it in self.items.iter_mut().filter(|it| it.name == name) {
-            if matches!(it.state, ItemState::Failed(_) | ItemState::Cancelled) {
-                it.state = ItemState::Done;
-            }
-        }
-    }
 }
 
 /// The bulk action whose progress the compose list shows: only on the engine it runs against,
@@ -250,7 +239,7 @@ pub fn cell_text(state: &ItemState, verb: Verb) -> Option<(String, Style)> {
 /// ` BULK ` in bulk mode, plus the totals while they're shown.
 pub fn title_line(app: &App) -> Option<(Line<'static>, bool)> {
     let totals = shown(app)
-        .filter(|b| b.is_running() || (app.bulk_mode && !b.totals_hidden))
+        .filter(|b| app.bulk_mode || b.is_running())
         .map(|b| {
             let t = b.totals();
             let mut s = format!(
@@ -417,7 +406,6 @@ mod tests {
                 })
                 .collect(),
             limit,
-            totals_hidden: false,
         }
     }
 
@@ -499,22 +487,6 @@ mod tests {
                 cancelled: 1
             }
         );
-    }
-
-    #[test]
-    fn clear_mark_resets_failed_and_cancelled_only() {
-        let mut b = bulk(3, 1);
-        start(&mut b);
-        b.finish(100, &Err("x".into()));
-        start(&mut b); // p1 running
-        b.cancel(); // p2 cancelled
-        b.clear_mark("p0");
-        b.clear_mark("p1");
-        b.clear_mark("p2");
-        assert_eq!(b.state_of("p0"), Some(&ItemState::Done));
-        assert_eq!(b.state_of("p1"), Some(&ItemState::Running));
-        assert_eq!(b.state_of("p2"), Some(&ItemState::Done));
-        assert_eq!(b.state_of("nope"), None);
     }
 
     #[test]

@@ -96,12 +96,6 @@ fn first_file(p: &Project) -> String {
         .unwrap_or_else(|| p.working_dir.display().to_string())
 }
 
-fn clear_bulk_mark(app: &mut App, name: &str) {
-    if let Some(b) = app.bulk.as_mut() {
-        b.clear_mark(name);
-    }
-}
-
 /// Start all of `p` if any container isn't running, else stop all.
 pub fn start_or_stop(app: &App, p: &Project) -> Action {
     let any_stopped = p.container_ids.iter().any(|id| {
@@ -186,17 +180,11 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
             );
             Some(Effect::None)
         }
-        KeyCode::Char('r') => {
-            clear_bulk_mark(app, &p.key.name);
-            Some(Effect::Dispatch(Action::ProjectRestart {
-                name: p.key.name,
-                ids: p.container_ids,
-            }))
-        }
-        KeyCode::Char('x') => {
-            clear_bulk_mark(app, &p.key.name);
-            Some(Effect::Dispatch(start_or_stop(app, &p)))
-        }
+        KeyCode::Char('r') => Some(Effect::Dispatch(Action::ProjectRestart {
+            name: p.key.name,
+            ids: p.container_ids,
+        })),
+        KeyCode::Char('x') => Some(Effect::Dispatch(start_or_stop(app, &p))),
         KeyCode::Char('u') => cli(app, ComposeOp::Up),
         KeyCode::Char('R') => cli(app, ComposeOp::Recreate),
         KeyCode::Char('p') => cli(app, ComposeOp::Pull),
@@ -666,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_rows_keep_their_mark_until_the_next_bulk() {
+    fn leaving_bulk_mode_clears_the_bulk_states() {
         use crate::ui::app::AppMsg::OutputDone;
         let mut a = bulk_down_with_limit(3);
         let r = runs(&a.take_requests());
@@ -676,11 +664,37 @@ mod tests {
         let t = screen_text(&mut a);
         assert!(t.contains("✗ failed (exit 1)"), "{t}");
         assert!(t.contains("BULK down ✓ 2 ✗ 1 ▶ 0 · 0"), "{t}");
-        a.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        a.handle_key(code(KeyCode::Esc)); // clears the filter
+        a.handle_key(code(KeyCode::Esc)); // leaves bulk mode
         assert!(!a.bulk_mode);
         let t = screen_text(&mut a);
-        assert!(t.contains("✗ failed (exit 1)"), "mark stays: {t}");
-        assert!(!t.contains("✓ 2"), "totals dismissed: {t}");
+        assert!(!t.contains('✗') && !t.contains("✓ 2"), "cleared: {t}");
+        assert_eq!(a.screen(), &Screen::List(ViewKind::Compose));
+        select(&mut a, "p-a");
+        a.handle_key(key('o'));
+        assert_eq!(a.screen(), &Screen::Output(r[0].0), "output still there");
+    }
+
+    #[test]
+    fn a_bulk_finishing_outside_bulk_mode_clears_its_states() {
+        use crate::ui::app::AppMsg::OutputDone;
+        let mut a = bulk_down_with_limit(3);
+        let r = runs(&a.take_requests());
+        a.on_msg(OutputDone(r[0].0, Err("exit code 1".into())));
+        a.set_bulk_mode(false);
+        assert!(
+            screen_text(&mut a).contains("✗ failed (exit 1)"),
+            "still running: progress stays"
+        );
+        a.on_msg(OutputDone(r[1].0, Ok(())));
+        a.on_msg(OutputDone(r[2].0, Ok(())));
+        let t = screen_text(&mut a);
+        assert!(!t.contains('✗'), "{t}");
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "bulk down: 2 done, 1 failed",
+            "the summary still says what happened"
+        );
     }
 
     #[test]
@@ -727,41 +741,6 @@ mod tests {
         let t = screen_text(&mut a);
         assert_eq!(t.matches("· cancelled").count(), 2, "{t}");
         assert!(t.contains('▶'), "the running one keeps running: {t}");
-    }
-
-    #[test]
-    fn single_actions_clear_a_projects_mark() {
-        use crate::ui::app::AppMsg::OutputDone;
-        let mut a = bulk_app();
-        a.engine.endpoint = Some(ep("tcp://a:2375"));
-        a.take_requests();
-        a.handle_key(key('r')); // shop is the only project with containers
-        confirm_dialog(&mut a);
-        let r = runs(&a.take_requests());
-        a.on_msg(OutputDone(r[0].0, Err("boom".into())));
-        a.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)); // off
-        assert!(screen_text(&mut a).contains("✗ boom"));
-        select(&mut a, "shop");
-        a.handle_key(key('r'));
-        assert!(
-            !screen_text(&mut a).contains("✗ boom"),
-            "API action clears it"
-        );
-
-        let mut a = bulk_down_with_limit(3);
-        let r = runs(&a.take_requests());
-        a.on_msg(OutputDone(r[0].0, Err("exit code 1".into())));
-        for (o, _, _) in &r[1..] {
-            a.on_msg(OutputDone(*o, Ok(())));
-        }
-        a.set_bulk_mode(false);
-        select(&mut a, "p-a");
-        a.handle_key(key('D'));
-        a.pop();
-        assert!(
-            !screen_text(&mut a).contains("✗ failed"),
-            "compose run clears it"
-        );
     }
 
     #[test]

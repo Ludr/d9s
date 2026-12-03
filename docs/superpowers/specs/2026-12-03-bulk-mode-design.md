@@ -113,8 +113,7 @@ for free and are included (my call).
 - **Cancel drains the queue** (user's decision): `ctrl+b` while a bulk action runs, or
   `esc` in the compose list, cancels it. Queued projects are not started and show
   `· cancelled`; the ones already running (at most 64) finish normally, so none is left
-  half up or half down. Cancelled rows behave like `✗` rows: they stay marked until the
-  next bulk action. Exact key placement is the builder's, as long as cancelling never
+  half up or half down. Cancelled rows behave like `✗` rows. Exact key placement is the builder's, as long as cancelling never
   kills a running compose command.
 - Quitting (`ctrl+c`, `:q`) while a bulk action runs asks first: "A bulk down is still
   running (40 running, 20 queued). Quit anyway?" (Cancel focused). Quitting kills the
@@ -132,11 +131,13 @@ for free and are included (my call).
   `· cancelled`.
 - When a project finishes successfully, its row shows its normal status again (down,
   running 3/3, …), so success needs no extra marker.
-- `✗` rows stay until the next bulk action starts (or the project is acted on singly),
-  so failures don't vanish.
+- `✗` and cancelled rows stay while bulk mode is on. Leaving bulk mode clears all bulk
+  states and totals from the list (user's decision, after the first build); the status
+  line summary and `o` still tell what happened. A bulk action still running when the mode
+  is left keeps showing its progress and clears when it finishes.
 - While a bulk action runs, the frame title shows totals after `BULK`:
-  `BULK down ✓ 31 ✗ 1 ▶ 8` (plus `cancelled N` once cancelled). After it finishes, the totals stay until the next bulk
-  action or until bulk mode is turned off; failed rows keep their `✗` either way.
+  `BULK down ✓ 31 ✗ 1 ▶ 8` (plus `cancelled N` once cancelled). After it finishes, the totals stay until bulk mode is
+  turned off.
 - If bulk mode is off but a bulk action is still running, the per-row states and the
   totals still show (the border is blue again).
 

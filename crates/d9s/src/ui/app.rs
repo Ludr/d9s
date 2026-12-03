@@ -444,9 +444,6 @@ impl App {
     pub fn run_compose(&mut self, op: ComposeOp, project: Project) {
         let output = self.open_output(format!("compose {} {}", op.verb(), project.key.name));
         self.last_output.insert(project.key.name.clone(), output);
-        if let Some(b) = self.bulk.as_mut() {
-            b.clear_mark(&project.key.name);
-        }
         let (project, notes) = self.prune_missing(project);
         for n in notes {
             self.outputs[output].push(n);
@@ -527,7 +524,6 @@ impl App {
             endpoint: Some(endpoint),
             items,
             limit: limit.max(1),
-            totals_hidden: false,
         });
         self.pump_bulk();
     }
@@ -640,15 +636,13 @@ impl App {
         self.set_status(format!("switched to {name}"), false);
     }
 
-    /// Turning bulk mode off also dismisses the last bulk action's totals.
+    /// Turning bulk mode off clears a finished bulk action's states from the list; a running
+    /// one keeps showing its progress until it finishes.
     pub fn set_bulk_mode(&mut self, on: bool) {
-        if self.bulk_mode
-            && !on
-            && let Some(b) = self.bulk.as_mut()
-        {
-            b.totals_hidden = true;
-        }
         self.bulk_mode = on;
+        if !on && self.bulk.as_ref().is_some_and(|b| !b.is_running()) {
+            self.bulk = None;
+        }
     }
 
     pub fn take_requests(&mut self) -> Vec<Request> {
@@ -835,6 +829,9 @@ impl App {
                         msg.push_str(&format!(", {} cancelled", t.cancelled));
                     }
                     self.set_status(msg, t.failed > 0);
+                    if !self.bulk_mode {
+                        self.bulk = None;
+                    }
                 }
                 self.dirty = true;
             }
@@ -1328,7 +1325,6 @@ mod tests {
                 .chain((running..running + queued).map(|i| item(i, ItemState::Queued)))
                 .collect(),
             limit: running,
-            totals_hidden: false,
         });
         a
     }
