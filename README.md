@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/Ludr/d9s/main/install.sh | sh
 ```
 
 The script installs to `~/.local/bin` and verifies the SHA-256 checksum. You can set
-`D9S_VERSION=v0.1.4` to pin a version and `D9S_INSTALL_DIR=/usr/local/bin` to choose the
+`D9S_VERSION=v0.1.5` to pin a version and `D9S_INSTALL_DIR=/usr/local/bin` to choose the
 location. On other systems it prints the `cargo install` command instead.
 
 ## Uninstall
