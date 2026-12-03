@@ -16,13 +16,14 @@ pub fn render(
     area: Rect,
     for_screen: Option<&Screen>,
     compose_unavailable: Option<&str>,
+    bulk_mode: bool,
 ) {
     let compose_view = matches!(for_screen, Some(Screen::List(ViewKind::Compose)));
     let mut lines = vec![Line::from(Span::styled(
         "This view",
         Style::new().bold().cyan(),
     ))];
-    for (k, d) in for_screen.map(|s| hints(s, false)).unwrap_or_default() {
+    for (k, d) in for_screen.map(|s| hints(s, bulk_mode)).unwrap_or_default() {
         let desc = match compose_unavailable {
             Some(why) if compose_view && COMPOSE_CLI_KEYS.contains(&k) => Span::styled(
                 format!("{d} (unavailable: {why})"),

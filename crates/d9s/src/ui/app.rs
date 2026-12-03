@@ -287,8 +287,8 @@ pub struct App {
     pub bulk_mode: bool,
     /// The running or last bulk action (its ✗ marks stay until the next one).
     pub bulk: Option<crate::ui::bulk::Bulk>,
-    /// Latest output panel per project name (`o`).
-    pub last_output: HashMap<String, usize>,
+    /// Latest output panel per project (`o`).
+    pub last_output: HashMap<ProjectKey, usize>,
 }
 
 impl App {
@@ -443,7 +443,7 @@ impl App {
     /// instead of passing a `-f` that makes the whole command fail; each is noted in the output.
     pub fn run_compose(&mut self, op: ComposeOp, project: Project) {
         let output = self.open_output(format!("compose {} {}", op.verb(), project.key.name));
-        self.last_output.insert(project.key.name.clone(), output);
+        self.last_output.insert(project.key.clone(), output);
         let (project, notes) = self.prune_missing(project);
         for n in notes {
             self.outputs[output].push(n);
@@ -507,7 +507,8 @@ impl App {
                     Verb::Forget => unreachable!("handled above"),
                 };
                 Item {
-                    name: p.key.name,
+                    name: p.key.name.clone(),
+                    key: p.key,
                     work,
                     state: ItemState::Queued,
                     output: None,
@@ -537,6 +538,7 @@ impl App {
         if let Some(endpoint) = b.endpoint.clone() {
             for i in b.start_next() {
                 let name = b.items[i].name.clone();
+                let key = b.items[i].key.clone();
                 let (title, work, notes) = match b.items[i].work.clone() {
                     Work::Compose(op, p) => {
                         let (p, notes) = self.prune_missing(p);
@@ -553,7 +555,7 @@ impl App {
                     self.outputs[output].push(n);
                 }
                 b.items[i].output = Some(output);
-                self.last_output.insert(name, output);
+                self.last_output.insert(key, output);
                 self.requests.push(Request::BulkRun {
                     output,
                     endpoint: endpoint.clone(),
@@ -1201,7 +1203,7 @@ impl App {
                     ComposeAvail::Unavailable(e) => Some(e.as_str()),
                     _ => None,
                 };
-                help::render(f, body, under.as_ref(), unavailable);
+                help::render(f, body, under.as_ref(), unavailable, self.bulk_mode);
             }
             other => {
                 chrome::render_frame(f, a.frame, &screen_title(other), None, "", None);
@@ -1310,6 +1312,10 @@ mod tests {
         let mut a = app();
         let item = |i: usize, state: ItemState| Item {
             name: format!("p{i}"),
+            key: ProjectKey {
+                endpoint: String::new(),
+                name: format!("p{i}"),
+            },
             work: Work::Api(crate::docker::actions::Action::ProjectRestart {
                 name: format!("p{i}"),
                 ids: vec![],

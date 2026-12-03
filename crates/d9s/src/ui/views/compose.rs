@@ -159,7 +159,7 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
             Some(Effect::None)
         }
         KeyCode::Char('o') => {
-            match app.last_output.get(&p.key.name) {
+            match app.last_output.get(&p.key) {
                 Some(&i) => app.push(Screen::Output(i)),
                 None => app.set_status(format!("no output for {} yet", p.key.name), true),
             }

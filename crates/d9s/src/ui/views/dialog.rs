@@ -161,8 +161,19 @@ impl Dialog {
         let [wide] = Layout::horizontal([Constraint::Percentage(pct)])
             .flex(Flex::Center)
             .areas(area);
+        // body lines wider than the box wrap: count the rows they take (plus one spare, as
+        // word wrap can need more than the width alone says), so the buttons stay visible
+        let inner = (wide.width.saturating_sub(2) as usize).max(1);
+        let mut body_rows: usize = self
+            .body
+            .iter()
+            .map(|b| b.width().div_ceil(inner).max(1))
+            .sum();
+        if body_rows > self.body.len() {
+            body_rows += 1;
+        }
         // everything but the names: body, blank, checkboxes, blank, buttons, borders
-        let fixed = self.body.len() + self.checkboxes.len() + 3 + 2;
+        let fixed = body_rows + self.checkboxes.len() + 3 + 2;
         let (names, title_note) = self.name_lines(
             wide.width.saturating_sub(2) as usize,
             (area.height as usize).saturating_sub(fixed + 1),
@@ -409,6 +420,17 @@ mod tests {
             DialogOutcome::Cancelled,
             "still on Cancel"
         );
+    }
+
+    #[test]
+    fn buttons_stay_visible_when_the_body_wraps() {
+        let d = Dialog::confirm(
+            "Quit",
+            vec!["A bulk down is still running (40 running, 20 queued). Quit anyway?".into()],
+            DialogAction::Quit,
+        );
+        let all = rendered(&d, 80, 20).join("\n");
+        assert!(all.contains("Cancel") && all.contains("OK"), "{all}");
     }
 
     #[test]

@@ -93,6 +93,8 @@ pub enum ItemState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub name: String,
+    /// The project on the engine it runs against (for `o`).
+    pub key: crate::store::compose::ProjectKey,
     pub work: Work,
     pub state: ItemState,
     /// Its output panel, once started.
@@ -397,6 +399,10 @@ mod tests {
             items: (0..n)
                 .map(|i| Item {
                     name: format!("p{i}"),
+                    key: crate::store::compose::ProjectKey {
+                        endpoint: String::new(),
+                        name: format!("p{i}"),
+                    },
                     work: Work::Api(Action::ProjectRestart {
                         name: format!("p{i}"),
                         ids: vec![],
