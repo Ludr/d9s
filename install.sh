@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Ludr/d9s/main/install.sh | sh
 #
 # Environment:
-#   D9S_VERSION        release tag to install, e.g. v0.1.3 (default: latest)
+#   D9S_VERSION        release tag to install, e.g. v0.1.4 (default: latest)
 #   D9S_INSTALL_DIR    where to put the binary (default: $HOME/.local/bin)
 #   D9S_DOWNLOAD_BASE  release download URL prefix (default: GitHub releases)
 #
