@@ -113,6 +113,8 @@ pub struct EngineInfo {
     pub context: Option<String>,
     pub host: String,
     pub version: Option<String>,
+    /// The full endpoint (set by the main loop); bulk actions pin it when confirmed.
+    pub endpoint: Option<crate::docker::endpoint::Endpoint>,
 }
 
 /// What a detail screen shows.
@@ -162,6 +164,13 @@ pub enum Request {
     ListContexts,
     /// Fetch `/system/df` for the prune preview.
     LoadDiskUsage,
+    /// One project of a bulk action, against the engine it was confirmed on, reporting to
+    /// `outputs[output]` (its `OutputDone` says it finished).
+    BulkRun {
+        output: usize,
+        endpoint: crate::docker::endpoint::Endpoint,
+        work: crate::ui::bulk::Work,
+    },
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -274,6 +283,12 @@ pub struct App {
     pub contexts: Vec<crate::docker::endpoint::ContextInfo>,
     /// Running containers on screen after the last render; the main loop streams their stats.
     pub visible_running: Vec<String>,
+    /// Compose actions apply to every filtered project (`ctrl+b`).
+    pub bulk_mode: bool,
+    /// The running or last bulk action (its ✗ marks stay until the next one).
+    pub bulk: Option<crate::ui::bulk::Bulk>,
+    /// Latest output panel per project (`o`).
+    pub last_output: HashMap<ProjectKey, usize>,
 }
 
 impl App {
@@ -308,6 +323,9 @@ impl App {
             outputs: Vec::new(),
             contexts: Vec::new(),
             visible_running: Vec::new(),
+            bulk_mode: false,
+            bulk: None,
+            last_output: HashMap::new(),
         }
         .with_initial_requests()
     }
@@ -423,17 +441,12 @@ impl App {
     /// Run a Compose CLI command for `project`. Saved compose files (and the project folder)
     /// that no longer exist are left out, as `docker compose` run in the folder would do,
     /// instead of passing a `-f` that makes the whole command fail; each is noted in the output.
-    pub fn run_compose(&mut self, op: ComposeOp, mut project: Project) {
+    pub fn run_compose(&mut self, op: ComposeOp, project: Project) {
         let output = self.open_output(format!("compose {} {}", op.verb(), project.key.name));
-        let exists = self.file_exists;
-        let (kept, missing): (Vec<_>, Vec<_>) =
-            project.config_files.into_iter().partition(|f| exists(f));
-        project.config_files = kept;
-        for f in &missing {
-            self.outputs[output].push(format!("skipping missing compose file {}", f.display()));
-        }
-        if !project.working_dir.as_os_str().is_empty() && !exists(&project.working_dir) {
-            project.working_dir = Default::default();
+        self.last_output.insert(project.key.clone(), output);
+        let (project, notes) = self.prune_missing(project);
+        for n in notes {
+            self.outputs[output].push(n);
         }
         self.requests.push(Request::Compose {
             output,
@@ -442,15 +455,141 @@ impl App {
         });
     }
 
+    /// `project` without saved compose files (or folder) that no longer exist, and a note for
+    /// each file left out.
+    fn prune_missing(&self, mut project: Project) -> (Project, Vec<String>) {
+        let exists = self.file_exists;
+        let (kept, missing): (Vec<_>, Vec<_>) =
+            project.config_files.into_iter().partition(|f| exists(f));
+        project.config_files = kept;
+        let notes = missing
+            .iter()
+            .map(|f| format!("skipping missing compose file {}", f.display()))
+            .collect();
+        if !project.working_dir.as_os_str().is_empty() && !exists(&project.working_dir) {
+            project.working_dir = Default::default();
+        }
+        (project, notes)
+    }
+
+    /// Start a confirmed bulk action: forget at once, anything else queued under its limit
+    /// against the engine active now.
+    pub fn start_bulk(&mut self, plan: crate::ui::bulk::Plan, volumes: bool, rmi: bool) {
+        use crate::ui::bulk::{Bulk, Item, ItemState, Verb, Work};
+        let verb = plan.verb;
+        if verb == Verb::Forget {
+            let keys: Vec<_> = plan.projects.into_iter().map(|p| p.key).collect();
+            self.forget_projects(&keys);
+            self.bulk = None;
+            return;
+        }
+        let Some(endpoint) = self.engine.endpoint.clone() else {
+            return self.set_status("not connected to a Docker engine", true);
+        };
+        let items = plan
+            .projects
+            .into_iter()
+            .map(|p| {
+                let work = match verb {
+                    Verb::Down => Work::Compose(
+                        ComposeOp::Down(views::down_options(volumes, rmi)),
+                        p.clone(),
+                    ),
+                    Verb::Up => Work::Compose(ComposeOp::Up, p.clone()),
+                    Verb::Recreate => Work::Compose(ComposeOp::Recreate, p.clone()),
+                    Verb::Pull => Work::Compose(ComposeOp::Pull, p.clone()),
+                    Verb::Build => Work::Compose(ComposeOp::Build, p.clone()),
+                    Verb::Restart => Work::Api(crate::docker::actions::Action::ProjectRestart {
+                        name: p.key.name.clone(),
+                        ids: p.container_ids.clone(),
+                    }),
+                    Verb::StartStop => Work::Api(views::compose::start_or_stop(self, &p)),
+                    Verb::Forget => unreachable!("handled above"),
+                };
+                Item {
+                    name: p.key.name.clone(),
+                    key: p.key,
+                    work,
+                    state: ItemState::Queued,
+                    output: None,
+                }
+            })
+            .collect();
+        let limit = if verb.is_stop_class() {
+            self.config.bulk_limit_stop
+        } else {
+            self.config.bulk_limit_start
+        };
+        self.bulk = Some(Bulk {
+            verb,
+            endpoint: Some(endpoint),
+            items,
+            limit: limit.max(1),
+        });
+        self.pump_bulk();
+    }
+
+    /// Start whatever the running bulk action's limit allows.
+    pub fn pump_bulk(&mut self) {
+        use crate::ui::bulk::Work;
+        let Some(mut b) = self.bulk.take() else {
+            return;
+        };
+        if let Some(endpoint) = b.endpoint.clone() {
+            for i in b.start_next() {
+                let name = b.items[i].name.clone();
+                let key = b.items[i].key.clone();
+                let (title, work, notes) = match b.items[i].work.clone() {
+                    Work::Compose(op, p) => {
+                        let (p, notes) = self.prune_missing(p);
+                        (
+                            format!("compose {} {name}", op.verb()),
+                            Work::Compose(op, p),
+                            notes,
+                        )
+                    }
+                    w @ Work::Api(_) => (format!("{} {name}", b.verb.word()), w, vec![]),
+                };
+                let output = self.new_output(title);
+                for n in notes {
+                    self.outputs[output].push(n);
+                }
+                b.items[i].output = Some(output);
+                self.last_output.insert(key, output);
+                self.requests.push(Request::BulkRun {
+                    output,
+                    endpoint: endpoint.clone(),
+                    work,
+                });
+            }
+        }
+        self.bulk = Some(b);
+    }
+
+    pub fn forget_projects(&mut self, keys: &[ProjectKey]) {
+        for k in keys {
+            self.remembered.forget(k);
+        }
+        self.remembered_dirty = true;
+        self.last_save = None;
+        self.maybe_save();
+        self.set_status(format!("forgot {} projects", keys.len()), false);
+    }
+
     /// Re-pull an image with the docker CLI and show its output.
     pub fn run_pull(&mut self, image: String) {
         let output = self.open_output(format!("pull {image}"));
         self.requests.push(Request::Pull { output, image });
     }
 
-    fn open_output(&mut self, title: String) -> usize {
-        let output = self.outputs.len();
+    /// A new output panel, not shown.
+    fn new_output(&mut self, title: String) -> usize {
         self.outputs.push(OutputPanel::new(title));
+        self.outputs.len() - 1
+    }
+
+    fn open_output(&mut self, title: String) -> usize {
+        let output = self.new_output(title);
         self.push(Screen::Output(output));
         self.text.follow = true;
         output
@@ -487,6 +626,7 @@ impl App {
             context,
             host,
             version: None,
+            endpoint: None,
         };
         let start = ViewKind::from_name(&self.config.default_view)
             .unwrap_or(ViewKind::Containers { project: None });
@@ -494,7 +634,17 @@ impl App {
         self.filters.clear();
         self.selected.clear();
         self.selected_ids.clear();
+        self.set_bulk_mode(false);
         self.set_status(format!("switched to {name}"), false);
+    }
+
+    /// Turning bulk mode off clears a finished bulk action's states from the list; a running
+    /// one keeps showing its progress until it finishes.
+    pub fn set_bulk_mode(&mut self, on: bool) {
+        self.bulk_mode = on;
+        if !on && self.bulk.as_ref().is_some_and(|b| !b.is_running()) {
+            self.bulk = None;
+        }
     }
 
     pub fn take_requests(&mut self) -> Vec<Request> {
@@ -505,6 +655,9 @@ impl App {
     pub fn goto(&mut self, v: ViewKind) {
         if v == ViewKind::Contexts {
             self.requests.push(Request::ListContexts);
+        }
+        if v != ViewKind::Compose {
+            self.set_bulk_mode(false);
         }
         self.nav = vec![Screen::List(v)];
         self.close_logs_if_unused();
@@ -661,6 +814,29 @@ impl App {
                     self.dirty = true;
                 }
             }
+            AppMsg::OutputDone(i, r) if self.bulk.as_mut().is_some_and(|b| b.finish(i, &r)) => {
+                if let Some(p) = self.outputs.get_mut(i) {
+                    p.finish(&r);
+                }
+                self.pump_bulk();
+                if let Some(b) = self.bulk.as_ref().filter(|b| !b.is_running()) {
+                    let t = b.totals();
+                    let mut msg = format!(
+                        "bulk {}: {} done, {} failed",
+                        b.verb.word(),
+                        t.done,
+                        t.failed
+                    );
+                    if t.cancelled > 0 {
+                        msg.push_str(&format!(", {} cancelled", t.cancelled));
+                    }
+                    self.set_status(msg, t.failed > 0);
+                    if !self.bulk_mode {
+                        self.bulk = None;
+                    }
+                }
+                self.dirty = true;
+            }
             AppMsg::OutputDone(i, r) => {
                 let viewing = self.screen() == &Screen::Output(i);
                 if let Some(p) = self.outputs.get_mut(i) {
@@ -699,9 +875,36 @@ impl App {
 
     pub fn handle_key(&mut self, k: KeyEvent) -> Effect {
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
-            return Effect::Quit;
+            let asking =
+                matches!(&self.mode, Mode::Dialog(d) if d.on_confirm == DialogAction::Quit);
+            match self.bulk.as_ref().filter(|b| b.is_running()) {
+                Some(b) if !asking => {
+                    let t = b.totals();
+                    self.mode = Mode::Dialog(Dialog::confirm(
+                        "Quit",
+                        vec![format!(
+                            "A bulk {} is still running ({} running, {} queued). Quit anyway?",
+                            b.verb.word(),
+                            t.running,
+                            t.queued
+                        )],
+                        DialogAction::Quit,
+                    ));
+                    self.dirty = true;
+                    return Effect::None;
+                }
+                _ => return Effect::Quit,
+            }
         }
         self.dirty = true;
+        // ctrl+<letter> is never text: keep the prompt as it is
+        if matches!(self.mode, Mode::Command(_) | Mode::Filter(_))
+            && k.modifiers.contains(KeyModifiers::CONTROL)
+            && !k.modifiers.contains(KeyModifiers::ALT) // AltGr on Windows: real characters
+            && matches!(k.code, KeyCode::Char(_))
+        {
+            return Effect::None;
+        }
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Command(buf) => self.key_command(buf, k),
             Mode::Filter(buf) => self.key_filter(buf, k),
@@ -856,6 +1059,21 @@ impl App {
     }
 
     fn key_normal(&mut self, k: KeyEvent) -> Effect {
+        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('b') {
+            if crate::ui::bulk::cancellable(self)
+                && let Some(b) = self.bulk.as_mut()
+            {
+                let n = b.cancel();
+                let word = b.verb.word();
+                self.set_status(format!("bulk {word} cancelled: {n} not started"), false);
+            } else if self.screen() == &Screen::List(ViewKind::Compose) {
+                let on = !self.bulk_mode;
+                self.set_bulk_mode(on);
+            } else {
+                self.set_status("bulk mode works in the compose view", true);
+            }
+            return Effect::None;
+        }
         match k.code {
             KeyCode::Char(':') => {
                 self.mode = Mode::Command(String::new());
@@ -873,6 +1091,13 @@ impl App {
                     && !self.filter_of(&v).is_empty()
                 {
                     self.filters.remove(&v);
+                    return Effect::None;
+                }
+                if k.code == KeyCode::Esc
+                    && self.bulk_mode
+                    && self.screen() == &Screen::List(ViewKind::Compose)
+                {
+                    self.set_bulk_mode(false);
                     return Effect::None;
                 }
                 if let Some(e) = views::on_back(self) {
@@ -935,7 +1160,12 @@ impl App {
             chrome::render_prompt(f, a.prompt, *sigil, text, &shown);
         }
         let screen = self.screen().clone();
-        let hints = chrome::all_hints(&screen);
+        let mut hints = chrome::all_hints(&screen, self.bulk_mode);
+        if crate::ui::bulk::cancellable(self) {
+            for h in hints.iter_mut().filter(|h| h.0 == "ctrl+b") {
+                h.1 = "cancel bulk";
+            }
+        }
         let info = self.header_info();
         if a.big {
             chrome::render_big_header(f, a.header, &info, &hints);
@@ -947,12 +1177,16 @@ impl App {
             Screen::List(v) => {
                 let mut spec = views::list_spec(self, v);
                 spec.rows = filter_rows(spec.rows, self.filter_of(v));
+                let bulk = (v == &ViewKind::Compose)
+                    .then(|| crate::ui::bulk::title_line(self))
+                    .flatten();
                 chrome::render_frame(
                     f,
                     a.frame,
                     &v.title(),
                     Some(spec.rows.len()),
                     self.filter_of(v),
+                    bulk,
                 );
                 let sel = self.selection_in(v, &spec.rows);
                 self.set_selection(v, &spec.rows, sel);
@@ -962,17 +1196,17 @@ impl App {
                 views::after_list_render(self, v, &spec.rows[offset.min(end)..end]);
             }
             Screen::Help => {
-                chrome::render_frame(f, a.frame, "help", None, "");
+                chrome::render_frame(f, a.frame, "help", None, "", None);
                 self.visible_running.clear();
                 let under = self.nav.iter().rev().nth(1).cloned();
                 let unavailable = match &self.compose {
                     ComposeAvail::Unavailable(e) => Some(e.as_str()),
                     _ => None,
                 };
-                help::render(f, body, under.as_ref(), unavailable);
+                help::render(f, body, under.as_ref(), unavailable, self.bulk_mode);
             }
             other => {
-                chrome::render_frame(f, a.frame, &screen_title(other), None, "");
+                chrome::render_frame(f, a.frame, &screen_title(other), None, "", None);
                 self.visible_running.clear();
                 views::render_screen(self, f, body, other)
             }
@@ -1071,6 +1305,133 @@ mod tests {
     }
     fn app() -> App {
         App::new(&Config::default())
+    }
+
+    fn app_with_running_bulk(running: usize, queued: usize) -> App {
+        use crate::ui::bulk::{Bulk, Item, ItemState, Verb, Work};
+        let mut a = app();
+        let item = |i: usize, state: ItemState| Item {
+            name: format!("p{i}"),
+            key: ProjectKey {
+                endpoint: String::new(),
+                name: format!("p{i}"),
+            },
+            work: Work::Api(crate::docker::actions::Action::ProjectRestart {
+                name: format!("p{i}"),
+                ids: vec![],
+            }),
+            state,
+            output: Some(i),
+        };
+        a.bulk = Some(Bulk {
+            verb: Verb::Down,
+            endpoint: None,
+            items: (0..running)
+                .map(|i| item(i, ItemState::Running))
+                .chain((running..running + queued).map(|i| item(i, ItemState::Queued)))
+                .collect(),
+            limit: running,
+        });
+        a
+    }
+
+    #[test]
+    fn ctrl_c_asks_while_a_bulk_action_runs() {
+        let mut a = app_with_running_bulk(40, 20);
+        assert_eq!(a.handle_key(ctrl('c')), Effect::None);
+        let Mode::Dialog(d) = &a.mode else {
+            panic!("no question: {:?}", a.mode)
+        };
+        assert_eq!(d.title, "Quit");
+        assert_eq!(
+            d.body[0],
+            "A bulk down is still running (40 running, 20 queued). Quit anyway?"
+        );
+        assert_eq!(
+            a.handle_key(code(KeyCode::Enter)),
+            Effect::None,
+            "Cancel focused"
+        );
+        assert_eq!(a.mode, Mode::Normal);
+        a.handle_key(ctrl('c'));
+        a.handle_key(code(KeyCode::Right));
+        assert_eq!(a.handle_key(code(KeyCode::Enter)), Effect::Quit, "OK quits");
+        a.handle_key(ctrl('c'));
+        assert_eq!(a.handle_key(ctrl('c')), Effect::Quit, "ctrl+c twice quits");
+    }
+
+    #[test]
+    fn ctrl_c_quits_at_once_without_a_running_bulk() {
+        assert_eq!(app().handle_key(ctrl('c')), Effect::Quit);
+        let mut a = app_with_running_bulk(0, 0);
+        assert_eq!(a.handle_key(ctrl('c')), Effect::Quit);
+    }
+
+    #[test]
+    fn ctrl_b_toggles_bulk_mode_in_compose_view() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(ctrl('b'));
+        assert!(a.bulk_mode);
+        assert!(crate::ui::testing::render_to_string(&mut a, 120, 10).contains("BULK"));
+        a.handle_key(ctrl('b'));
+        assert!(!a.bulk_mode);
+        assert!(!crate::ui::testing::render_to_string(&mut a, 120, 10).contains("BULK"));
+    }
+
+    #[test]
+    fn ctrl_b_outside_compose_view_only_explains() {
+        let mut a = app(); // containers view
+        a.handle_key(ctrl('b'));
+        assert!(!a.bulk_mode);
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "bulk mode works in the compose view"
+        );
+    }
+
+    #[test]
+    fn bulk_mode_survives_pushed_screens_but_not_view_switches() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(ctrl('b'));
+        a.push(Screen::Help);
+        a.pop();
+        assert!(a.bulk_mode, "push/pop keeps it");
+        a.handle_key(code(KeyCode::Right));
+        assert!(!a.bulk_mode, "another view turns it off");
+    }
+
+    #[test]
+    fn bulk_mode_ends_on_context_switch() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(ctrl('b'));
+        a.on_switched(Some("other".into()), "tcp://other:2375".into());
+        assert!(!a.bulk_mode);
+    }
+
+    #[test]
+    fn altgr_characters_still_type_into_the_filter() {
+        // Windows reports AltGr+q (`@` on German layouts) as ctrl+alt+@
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(key('/'));
+        a.handle_key(KeyEvent::new(
+            KeyCode::Char('@'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ));
+        assert_eq!(a.filter_of(&ViewKind::Compose), "@");
+    }
+
+    #[test]
+    fn ctrl_b_in_filter_prompt_is_ignored() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(key('/'));
+        a.handle_key(ctrl('b'));
+        assert_eq!(a.filter_of(&ViewKind::Compose), "");
+        assert!(!a.bulk_mode);
     }
 
     #[test]
@@ -1280,6 +1641,7 @@ mod tests {
             context: Some("colima".into()),
             host: "unix:///c.sock".into(),
             version: Some("28.1".into()),
+            ..Default::default()
         };
         let text = crate::ui::testing::render_to_string(&mut a, 100, 10);
         assert!(

@@ -38,6 +38,10 @@ pub fn spec(app: &App) -> ListSpec {
         .projects()
         .into_iter()
         .map(|p| {
+            let bulk = crate::ui::bulk::shown(app).and_then(|b| {
+                b.state_of(&p.key.name)
+                    .and_then(|s| crate::ui::bulk::cell_text(s, b.verb, &status_text(&p.status)))
+            });
             let style = match p.status {
                 ProjectStatus::Running { running, total } if running == total => {
                     Style::new().fg(Color::Green)
@@ -46,11 +50,15 @@ pub fn spec(app: &App) -> ListSpec {
                 ProjectStatus::Down => Style::new().fg(Color::DarkGray),
                 ProjectStatus::ComposeFileMissing => Style::new().fg(Color::Red),
             };
+            let (status, style) = match bulk {
+                Some((text, style)) => (text, style),
+                None => (status_text(&p.status), style),
+            };
             ListRow {
                 id: p.key.name.clone(),
                 cells: vec![
                     p.key.name.clone(),
-                    status_text(&p.status),
+                    status,
                     p.services.iter().cloned().collect::<Vec<_>>().join(", "),
                     files_text(&p),
                     p.working_dir.display().to_string(),
@@ -73,7 +81,7 @@ pub fn spec(app: &App) -> ListSpec {
 }
 
 /// `Err(status message)` if the Compose CLI can't run.
-fn compose_ready(app: &App) -> Result<(), String> {
+pub fn compose_ready(app: &App) -> Result<(), String> {
     match &app.compose {
         ComposeAvail::Ready => Ok(()),
         ComposeAvail::Detecting => Err("still looking for docker compose…".into()),
@@ -88,7 +96,28 @@ fn first_file(p: &Project) -> String {
         .unwrap_or_else(|| p.working_dir.display().to_string())
 }
 
+/// Start all of `p` if any container isn't running, else stop all.
+pub fn start_or_stop(app: &App, p: &Project) -> Action {
+    let any_stopped = p.container_ids.iter().any(|id| {
+        app.store
+            .containers
+            .get(id)
+            .is_none_or(|c| c.state != "running")
+    });
+    let (name, ids) = (p.key.name.clone(), p.container_ids.clone());
+    if any_stopped {
+        Action::ProjectStart { name, ids }
+    } else {
+        Action::ProjectStop { name, ids }
+    }
+}
+
 pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
+    if app.bulk_mode
+        && let Some(e) = crate::ui::bulk::on_key(app, k)
+    {
+        return Some(e);
+    }
     let name = app.selected_id()?;
     let p = app.project(&name)?;
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -129,6 +158,13 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
             }));
             Some(Effect::None)
         }
+        KeyCode::Char('o') => {
+            match app.last_output.get(&p.key) {
+                Some(&i) => app.push(Screen::Output(i)),
+                None => app.set_status(format!("no output for {} yet", p.key.name), true),
+            }
+            Some(Effect::None)
+        }
         KeyCode::Char('l') => {
             if p.container_ids.is_empty() {
                 app.set_status(format!("{} has no containers", p.key.name), true);
@@ -148,20 +184,7 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
             name: p.key.name,
             ids: p.container_ids,
         })),
-        KeyCode::Char('x') => {
-            let any_stopped = p.container_ids.iter().any(|id| {
-                app.store
-                    .containers
-                    .get(id)
-                    .is_none_or(|c| c.state != "running")
-            });
-            let (name, ids) = (p.key.name, p.container_ids);
-            Some(Effect::Dispatch(if any_stopped {
-                Action::ProjectStart { name, ids }
-            } else {
-                Action::ProjectStop { name, ids }
-            }))
-        }
+        KeyCode::Char('x') => Some(Effect::Dispatch(start_or_stop(app, &p))),
         KeyCode::Char('u') => cli(app, ComposeOp::Up),
         KeyCode::Char('R') => cli(app, ComposeOp::Recreate),
         KeyCode::Char('p') => cli(app, ComposeOp::Pull),
@@ -272,6 +295,545 @@ mod tests {
         ]));
         a.goto(ViewKind::Compose);
         a
+    }
+
+    /// compose_app plus three down projects p-a, p-b, p-c, in bulk mode.
+    fn bulk_app() -> App {
+        let mut a = compose_app();
+        for n in ["p-a", "p-b", "p-c"] {
+            remember(&mut a, n, &format!("/home/me/{n}"));
+        }
+        a.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert!(a.bulk_mode);
+        a
+    }
+
+    fn filter(a: &mut App, f: &str) {
+        a.handle_key(key('/'));
+        for c in f.chars() {
+            a.handle_key(key(c));
+        }
+        a.handle_key(code(KeyCode::Enter));
+    }
+
+    fn open_dialog(a: &App) -> &crate::ui::app::Dialog {
+        match &a.mode {
+            Mode::Dialog(d) => d,
+            m => panic!("no dialog: {m:?} / {:?}", a.status),
+        }
+    }
+
+    fn plan_of(d: &crate::ui::app::Dialog) -> &crate::ui::bulk::Plan {
+        match &d.on_confirm {
+            crate::ui::app::DialogAction::Bulk(p) => p,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn bulk_d_lists_every_filtered_project_and_asks() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.take_requests();
+        a.handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT));
+        let d = open_dialog(&a);
+        assert_eq!(d.names, vec!["p-a", "p-b", "p-c"]);
+        assert_eq!(d.title, "Bulk down (3 projects)");
+        assert_eq!(d.body[0], "Down 3 projects matching /p-?");
+        assert!(d.checkboxes.is_empty(), "D has no flags");
+        assert!(a.take_requests().is_empty());
+    }
+
+    #[test]
+    fn bulk_small_d_offers_the_down_flags() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(key('d'));
+        assert_eq!(open_dialog(&a).checkboxes.len(), 2);
+        assert_eq!(open_dialog(&a).names.len(), 3);
+    }
+
+    #[test]
+    fn bulk_without_filter_says_all() {
+        let mut a = bulk_app();
+        a.handle_key(key('D'));
+        assert_eq!(open_dialog(&a).body[0], "Down all 6 projects?");
+    }
+
+    #[test]
+    fn bulk_up_skips_missing_compose_files() {
+        let mut a = bulk_app();
+        a.handle_key(key('u'));
+        let d = open_dialog(&a);
+        assert!(!d.names.contains(&"old".to_string()), "{:?}", d.names);
+        assert_eq!(d.names.len(), 5);
+        assert!(
+            d.body
+                .contains(&"1 skipped: compose file missing".to_string()),
+            "{:?}",
+            d.body
+        );
+    }
+
+    #[test]
+    fn bulk_forget_skips_projects_that_are_not_down() {
+        let mut a = bulk_app();
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        let d = open_dialog(&a);
+        assert!(!d.names.contains(&"shop".to_string()), "{:?}", d.names);
+        assert!(
+            d.body.contains(&"1 skipped: not down".to_string()),
+            "{:?}",
+            d.body
+        );
+    }
+
+    #[test]
+    fn bulk_dialog_opens_on_cancel() {
+        let mut a = bulk_app();
+        a.take_requests();
+        a.handle_key(key('D'));
+        a.handle_key(code(KeyCode::Enter));
+        assert_eq!(a.mode, Mode::Normal);
+        assert!(a.take_requests().is_empty());
+    }
+
+    #[test]
+    fn bulk_with_nothing_matching_only_says_so() {
+        let mut a = bulk_app();
+        filter(&mut a, "zzz");
+        a.handle_key(key('D'));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(a.status.as_ref().unwrap().text, "no projects match");
+    }
+
+    #[test]
+    fn bulk_restart_skips_projects_without_containers_and_may_skip_all() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(key('r'));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "nothing to restart: 3 skipped (no containers)"
+        );
+    }
+
+    #[test]
+    fn bulk_cli_keys_need_compose() {
+        let mut a = bulk_app();
+        a.compose = ComposeAvail::Unavailable("docker compose not found on PATH".into());
+        a.handle_key(key('D'));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "docker compose not found on PATH"
+        );
+    }
+
+    #[test]
+    fn set_is_frozen_at_confirmation() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(key('D'));
+        // the list changes behind the dialog
+        a.filters.clear();
+        a.remembered.forget(&ProjectKey {
+            endpoint: EP.into(),
+            name: "p-a".into(),
+        });
+        let names: Vec<_> = plan_of(open_dialog(&a))
+            .projects
+            .iter()
+            .map(|p| p.key.name.clone())
+            .collect();
+        assert_eq!(names, vec!["p-a", "p-b", "p-c"]);
+    }
+
+    #[test]
+    fn enter_still_opens_containers_in_bulk_mode() {
+        let mut a = bulk_app();
+        select(&mut a, "shop");
+        a.handle_key(code(KeyCode::Enter));
+        assert!(matches!(
+            a.screen(),
+            Screen::List(ViewKind::Containers { .. })
+        ));
+        assert!(a.bulk_mode);
+    }
+
+    fn ep(host: &str) -> crate::docker::endpoint::Endpoint {
+        crate::docker::endpoint::Endpoint {
+            context: None,
+            host: host.into(),
+            tls: None,
+            skip_tls_verify: false,
+            source: crate::docker::endpoint::Source::HostFlag,
+        }
+    }
+
+    /// The bulk runs among `reqs`: (output, endpoint host, work).
+    fn runs(reqs: &[Request]) -> Vec<(usize, String, crate::ui::bulk::Work)> {
+        reqs.iter()
+            .filter_map(|r| match r {
+                Request::BulkRun {
+                    output,
+                    endpoint,
+                    work,
+                } => Some((*output, endpoint.host.clone(), work.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// bulk_app on engine A with the stop limit 2, filter "p-", bulk D confirmed.
+    fn bulk_down_started() -> App {
+        let mut a = bulk_app();
+        a.engine.endpoint = Some(ep("tcp://a:2375"));
+        a.config.bulk_limit_stop = 2;
+        filter(&mut a, "p-");
+        a.take_requests();
+        a.handle_key(key('D'));
+        confirm_dialog(&mut a);
+        a
+    }
+
+    #[test]
+    fn confirming_starts_up_to_the_limit_with_the_endpoint() {
+        let mut a = bulk_down_started();
+        let r = runs(&a.take_requests());
+        assert_eq!(r.len(), 2, "limit 2");
+        for (_, host, work) in &r {
+            assert_eq!(host, "tcp://a:2375");
+            assert!(
+                matches!(work, crate::ui::bulk::Work::Compose(ComposeOp::Down(o), _) if o.remove_orphans && !o.volumes),
+                "{work:?}"
+            );
+        }
+        assert_eq!(
+            a.screen(),
+            &Screen::List(ViewKind::Compose),
+            "no output screen"
+        );
+    }
+
+    #[test]
+    fn queued_items_keep_the_confirmed_endpoint_after_a_switch() {
+        let mut a = bulk_down_started();
+        let first = runs(&a.take_requests())[0].0;
+        a.on_switched(Some("other".into()), "tcp://b:2375".into());
+        a.engine.endpoint = Some(ep("tcp://b:2375"));
+        a.take_requests();
+        a.on_msg(crate::ui::app::AppMsg::OutputDone(first, Ok(())));
+        let r = runs(&a.take_requests());
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].1, "tcp://a:2375");
+    }
+
+    #[test]
+    fn one_summary_status_when_the_bulk_finishes() {
+        use crate::ui::app::AppMsg::OutputDone;
+        let mut a = bulk_down_started();
+        let r = runs(&a.take_requests());
+        a.on_msg(OutputDone(r[0].0, Ok(())));
+        let third = runs(&a.take_requests())[0].0;
+        a.on_msg(OutputDone(r[1].0, Err("exit code 1".into())));
+        assert!(
+            a.status
+                .as_ref()
+                .is_none_or(|s| !s.text.contains("compose down p-")),
+            "{:?}",
+            a.status
+        );
+        a.on_msg(OutputDone(third, Ok(())));
+        let s = a.status.as_ref().unwrap();
+        assert_eq!(s.text, "bulk down: 2 done, 1 failed");
+        assert!(s.error);
+    }
+
+    #[test]
+    fn second_bulk_is_refused_while_one_runs() {
+        let mut a = bulk_down_started();
+        a.handle_key(key('u'));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "a bulk down is still running"
+        );
+    }
+
+    #[test]
+    fn bulk_restart_uses_the_api_with_container_ids() {
+        let mut a = bulk_app();
+        a.engine.endpoint = Some(ep("tcp://a:2375"));
+        filter(&mut a, "shop");
+        a.take_requests();
+        a.handle_key(key('r'));
+        confirm_dialog(&mut a);
+        let r = runs(&a.take_requests());
+        assert_eq!(r.len(), 1);
+        let crate::ui::bulk::Work::Api(Action::ProjectRestart { name, ids }) = &r[0].2 else {
+            panic!("{:?}", r[0].2)
+        };
+        assert_eq!(name, "shop");
+        assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn bulk_forget_forgets_at_once() {
+        let mut a = bulk_app();
+        a.engine.endpoint = Some(ep("tcp://a:2375"));
+        filter(&mut a, "p-");
+        a.take_requests();
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        confirm_dialog(&mut a);
+        assert!(runs(&a.take_requests()).is_empty());
+        for n in ["p-a", "p-b", "p-c"] {
+            assert!(a.project(n).is_none(), "{n} forgotten");
+        }
+        assert_eq!(a.status.as_ref().unwrap().text, "forgot 3 projects");
+    }
+
+    #[test]
+    fn bulk_d_dialog_flags_apply_to_all() {
+        let mut a = bulk_app();
+        a.engine.endpoint = Some(ep("tcp://a:2375"));
+        filter(&mut a, "p-");
+        a.take_requests();
+        a.handle_key(key('d'));
+        a.handle_key(code(KeyCode::Up));
+        a.handle_key(code(KeyCode::Up)); // Cancel → volumes box
+        a.handle_key(key(' '));
+        confirm_dialog(&mut a);
+        let r = runs(&a.take_requests());
+        assert_eq!(r.len(), 3);
+        for (_, _, w) in r {
+            assert!(
+                matches!(&w, crate::ui::bulk::Work::Compose(ComposeOp::Down(o), _) if o.volumes && o.remove_orphans && o.rmi == Rmi::None),
+                "{w:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bulk_needs_a_connection() {
+        let mut a = bulk_app(); // engine.endpoint is None
+        filter(&mut a, "p-");
+        a.handle_key(key('D'));
+        confirm_dialog(&mut a);
+        assert!(runs(&a.take_requests()).is_empty());
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "not connected to a Docker engine"
+        );
+    }
+
+    fn screen_text(a: &mut App) -> String {
+        crate::ui::testing::render_to_string(a, 160, 14)
+    }
+
+    /// bulk_down_started with all three running at once (limit 3) or queued (limit 1).
+    fn bulk_down_with_limit(limit: usize) -> App {
+        let mut a = bulk_app();
+        a.engine.endpoint = Some(ep("tcp://a:2375"));
+        a.config.bulk_limit_stop = limit;
+        filter(&mut a, "p-");
+        a.take_requests();
+        a.handle_key(key('D'));
+        confirm_dialog(&mut a);
+        a
+    }
+
+    #[test]
+    fn rows_show_bulk_states() {
+        let mut a = bulk_down_with_limit(1);
+        let t = screen_text(&mut a);
+        assert!(t.contains("▶ down…"), "{t}");
+        assert_eq!(t.matches("· queued").count(), 2, "{t}");
+        assert!(t.contains("BULK down ✓ 0 ✗ 0 ▶ 1 · 2"), "{t}");
+    }
+
+    #[test]
+    fn failed_rows_keep_their_compose_status_and_the_filter_sees_it() {
+        use crate::ui::app::AppMsg::OutputDone;
+        let mut a = bulk_down_with_limit(3);
+        let r = runs(&a.take_requests());
+        a.on_msg(OutputDone(r[0].0, Err("exit code 1".into())));
+        let t = screen_text(&mut a);
+        assert!(t.contains("down ✗"), "{t}");
+        assert!(!t.contains("failed (exit"), "{t}");
+        a.filters.clear();
+        filter(&mut a, "down");
+        let ids: Vec<_> = a
+            .visible_rows(&ViewKind::Compose)
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert!(ids.contains(&"p-a".to_string()), "{ids:?}");
+    }
+
+    #[test]
+    fn leaving_bulk_mode_clears_the_bulk_states() {
+        use crate::ui::app::AppMsg::OutputDone;
+        let mut a = bulk_down_with_limit(3);
+        let r = runs(&a.take_requests());
+        a.on_msg(OutputDone(r[0].0, Err("exit code 1".into())));
+        a.on_msg(OutputDone(r[1].0, Ok(())));
+        a.on_msg(OutputDone(r[2].0, Ok(())));
+        let t = screen_text(&mut a);
+        assert!(t.contains("down ✗"), "{t}");
+        assert!(t.contains("BULK down ✓ 2 ✗ 1 ▶ 0 · 0"), "{t}");
+        a.handle_key(code(KeyCode::Esc)); // clears the filter
+        a.handle_key(code(KeyCode::Esc)); // leaves bulk mode
+        assert!(!a.bulk_mode);
+        let t = screen_text(&mut a);
+        assert!(!t.contains('✗') && !t.contains("✓ 2"), "cleared: {t}");
+        assert_eq!(a.screen(), &Screen::List(ViewKind::Compose));
+        select(&mut a, "p-a");
+        a.handle_key(key('o'));
+        assert_eq!(a.screen(), &Screen::Output(r[0].0), "output still there");
+    }
+
+    #[test]
+    fn a_bulk_finishing_outside_bulk_mode_clears_its_states() {
+        use crate::ui::app::AppMsg::OutputDone;
+        let mut a = bulk_down_with_limit(3);
+        let r = runs(&a.take_requests());
+        a.on_msg(OutputDone(r[0].0, Err("exit code 1".into())));
+        a.set_bulk_mode(false);
+        assert!(
+            screen_text(&mut a).contains("down ✗"),
+            "still running: progress stays"
+        );
+        a.on_msg(OutputDone(r[1].0, Ok(())));
+        a.on_msg(OutputDone(r[2].0, Ok(())));
+        let t = screen_text(&mut a);
+        assert!(!t.contains('✗'), "{t}");
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "bulk down: 2 done, 1 failed",
+            "the summary still says what happened"
+        );
+    }
+
+    #[test]
+    fn done_rows_show_their_normal_status() {
+        use crate::ui::app::AppMsg::OutputDone;
+        let mut a = bulk_down_with_limit(3);
+        let r = runs(&a.take_requests());
+        a.on_msg(OutputDone(r[0].0, Ok(())));
+        let t = screen_text(&mut a);
+        let row = t.lines().find(|l| l.contains("p-a")).unwrap();
+        assert!(row.contains("down") && !row.contains('▶'), "{row}");
+    }
+
+    #[test]
+    fn overlay_hidden_on_another_engine() {
+        let mut a = bulk_down_with_limit(1);
+        a.engine.endpoint = Some(ep("tcp://b:2375"));
+        let t = screen_text(&mut a);
+        assert!(!t.contains("· queued") && !t.contains('▶'), "{t}");
+    }
+
+    #[test]
+    fn running_totals_show_with_bulk_mode_off() {
+        let mut a = bulk_down_with_limit(1);
+        a.handle_key(code(KeyCode::Right));
+        a.handle_key(code(KeyCode::Left)); // back to compose: bulk mode is off now
+        assert!(!a.bulk_mode);
+        let t = screen_text(&mut a);
+        assert!(
+            t.contains("down ✓ 0 ✗ 0 ▶ 1 · 2") && !t.contains("BULK"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn ctrl_b_while_running_cancels_the_queue() {
+        let mut a = bulk_down_with_limit(1);
+        a.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "bulk down cancelled: 2 not started"
+        );
+        assert!(a.bulk_mode, "mode unchanged");
+        let t = screen_text(&mut a);
+        assert_eq!(t.matches("down ·").count(), 2, "status kept, marked: {t}");
+        assert!(!t.contains("· cancelled"), "{t}");
+        assert!(t.contains('▶'), "the running one keeps running: {t}");
+    }
+
+    #[test]
+    fn progress_shows_again_after_switching_back_to_the_engine() {
+        let mut a = bulk_down_with_limit(1);
+        // the same engine, reached again via :ctx (the endpoint now says where it came from)
+        let mut again = ep("tcp://a:2375");
+        again.source = crate::docker::endpoint::Source::ContextFlag;
+        a.engine.endpoint = Some(again);
+        a.goto(ViewKind::Compose);
+        let t = screen_text(&mut a);
+        assert!(t.contains("▶ down…"), "{t}");
+    }
+
+    #[test]
+    fn ctrl_b_hint_says_cancel_while_a_bulk_runs() {
+        let mut a = bulk_down_with_limit(1);
+        let t = screen_text(&mut a);
+        assert!(t.contains("cancel bulk"), "{t}");
+        assert!(!t.contains("bulk off"), "{t}");
+    }
+
+    #[test]
+    fn ctrl_b_on_another_engine_toggles_instead_of_cancelling_an_unseen_bulk() {
+        let mut a = bulk_down_with_limit(1);
+        a.engine.endpoint = Some(ep("tcp://b:2375"));
+        a.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert!(!a.bulk_mode, "toggled off");
+        assert!(a.bulk.as_ref().unwrap().is_running());
+        assert_eq!(
+            a.bulk.as_ref().unwrap().totals().queued,
+            2,
+            "nothing cancelled"
+        );
+    }
+
+    #[test]
+    fn esc_clears_the_filter_then_ends_bulk_mode() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(code(KeyCode::Esc));
+        assert_eq!(a.filter_of(&ViewKind::Compose), "");
+        assert!(a.bulk_mode, "first esc only clears the filter");
+        a.handle_key(code(KeyCode::Esc));
+        assert!(!a.bulk_mode, "second esc ends bulk mode");
+        assert_eq!(a.screen(), &Screen::List(ViewKind::Compose));
+    }
+
+    #[test]
+    fn esc_ends_bulk_mode_without_touching_a_running_bulk() {
+        let mut a = bulk_down_with_limit(1);
+        a.filters.clear();
+        a.handle_key(code(KeyCode::Esc));
+        assert!(!a.bulk_mode);
+        assert_eq!(
+            a.bulk.as_ref().unwrap().totals().queued,
+            2,
+            "nothing cancelled"
+        );
+    }
+
+    #[test]
+    fn o_opens_the_projects_latest_output() {
+        let mut a = bulk_down_with_limit(3);
+        let r = runs(&a.take_requests());
+        select(&mut a, "p-a");
+        a.handle_key(key('o'));
+        assert_eq!(a.screen(), &Screen::Output(r[0].0));
+        a.pop();
+        a.filters.clear();
+        select(&mut a, "blog");
+        a.handle_key(key('o'));
+        assert_eq!(a.status.as_ref().unwrap().text, "no output for blog yet");
     }
 
     fn select(a: &mut App, name: &str) {

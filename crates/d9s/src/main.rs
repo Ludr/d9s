@@ -159,9 +159,17 @@ fn handle_request(
         });
         return;
     }
+    if let Request::BulkRun {
+        output,
+        endpoint,
+        work,
+    } = r
+    {
+        return run_bulk_item(output, endpoint, work, compose, ch);
+    }
     let Some(s) = session else { return };
     match r {
-        Request::SaveRemembered(..) | Request::ListContexts => {
+        Request::SaveRemembered(..) | Request::ListContexts | Request::BulkRun { .. } => {
             unreachable!("handled by the caller")
         }
         Request::LoadDiskUsage => {
@@ -225,6 +233,44 @@ fn handle_request(
     }
 }
 
+/// One project of a bulk action, against the engine pinned at confirmation (not necessarily
+/// the session's any more).
+fn run_bulk_item(
+    output: usize,
+    endpoint: Endpoint,
+    work: ui::bulk::Work,
+    compose: Option<&d9s_compose::Compose>,
+    ch: &Channels,
+) {
+    let tx = ch.msg_tx.clone();
+    match work {
+        ui::bulk::Work::Compose(op, project) => match compose {
+            Some(c) => docker::actions::spawn_compose(
+                c.clone(),
+                op,
+                docker::actions::compose_target(&project, &endpoint),
+                output,
+                tx,
+            ),
+            None => {
+                let _ = tx.send(AppMsg::OutputDone(
+                    output,
+                    Err("docker compose is not available".into()),
+                ));
+            }
+        },
+        ui::bulk::Work::Api(a) => match docker::connect::connect(&endpoint) {
+            Ok(d) => docker::actions::spawn_action_to_output(d, a, output, tx),
+            Err(e) => {
+                let _ = tx.send(AppMsg::OutputDone(
+                    output,
+                    Err(format!("{}: {e}", endpoint.describe())),
+                ));
+            }
+        },
+    }
+}
+
 /// Session-only context switch: connect to the new engine first, and only then drop the
 /// old session, so a failed switch leaves everything as it was. Never writes the Docker config.
 fn switch_context(
@@ -239,13 +285,14 @@ fn switch_context(
         Ok(ep) => ep,
         Err(e) => return app.set_status(e, true),
     };
-    let (context, host) = (ep.context.clone(), ep.host.clone());
+    let (context, host, pinned) = (ep.context.clone(), ep.host.clone(), ep.clone());
     match start_session(ep, ch, config) {
         Ok(new) => {
             if let Some(old) = session.replace(new) {
                 old.cancel.cancel();
             }
             app.on_switched(context, host);
+            app.engine.endpoint = Some(pinned);
         }
         Err(e) => app.set_status(format!("cannot switch to {name}: {e}"), true),
     }
@@ -280,8 +327,12 @@ async fn run(
         Ok(ep) => {
             app.engine.context = ep.context.clone();
             app.engine.host = ep.host.clone();
+            let pinned = ep.clone();
             match start_session(ep, &ch, &config) {
-                Ok(s) => session = Some(s),
+                Ok(s) => {
+                    session = Some(s);
+                    app.engine.endpoint = Some(pinned);
+                }
                 Err(e) => {
                     app.on_update(store::StoreUpdate::Conn(store::ConnState::Disconnected {
                         error: e.clone(),

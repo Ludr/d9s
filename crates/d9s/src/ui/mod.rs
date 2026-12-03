@@ -1,4 +1,5 @@
 pub mod app;
+pub mod bulk;
 pub mod chrome;
 pub mod command;
 pub mod keys;

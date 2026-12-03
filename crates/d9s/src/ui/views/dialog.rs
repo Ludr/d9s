@@ -33,6 +33,10 @@ pub enum DialogAction {
     },
     /// Checkbox 0: all unused images, 1: volumes. Holds the disk usage for the preview.
     Prune(Box<Option<crate::docker::df::DiskUsage>>),
+    /// Quit d9s (asked while a bulk action runs).
+    Quit,
+    /// A bulk action on these projects; for down, checkboxes as in `ComposeDown`.
+    Bulk(Box<crate::ui::bulk::Plan>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +53,12 @@ pub struct Dialog {
     pub body: Vec<String>,
     /// The body is a list: centered as one left-aligned block instead of line by line.
     pub body_is_list: bool,
+    /// Names listed in columns under the body (bulk confirmations), scrolled by `names_scroll`
+    /// rows with PageUp/PageDown.
+    pub names: Vec<String>,
+    pub names_scroll: usize,
+    /// Rows of names the last render showed and had in all (for scrolling).
+    names_page: std::cell::Cell<(usize, usize)>,
     pub checkboxes: Vec<(String, bool)>,
     pub focused_yes: bool,
     /// Index into checkboxes, or `checkboxes.len()` for the buttons.
@@ -62,11 +72,19 @@ impl Dialog {
             title: title.into(),
             body,
             body_is_list: false,
+            names: vec![],
+            names_scroll: 0,
+            names_page: std::cell::Cell::new((0, 0)),
             checkboxes: vec![],
             focused_yes: false,
             focus: 0,
             on_confirm,
         }
+    }
+
+    pub fn with_names(mut self, names: Vec<String>) -> Self {
+        self.names = names;
+        self
     }
 
     pub fn list_body(mut self) -> Self {
@@ -89,6 +107,19 @@ impl Dialog {
     }
 
     pub fn handle_key(&mut self, k: KeyEvent) -> DialogOutcome {
+        let (page, total) = self.names_page.get();
+        match k.code {
+            KeyCode::PageDown => {
+                self.names_scroll =
+                    (self.names_scroll + page.max(1)).min(total.saturating_sub(page));
+                return DialogOutcome::Pending;
+            }
+            KeyCode::PageUp => {
+                self.names_scroll = self.names_scroll.saturating_sub(page.max(1));
+                return DialogOutcome::Pending;
+            }
+            _ => {}
+        }
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => {
                 return DialogOutcome::Cancelled;
@@ -126,13 +157,37 @@ impl Dialog {
     }
 
     pub fn render(&self, f: &mut Frame, area: Rect) {
-        let height = (self.body.len() + self.checkboxes.len() + 6) as u16;
+        let pct = if self.names.is_empty() { 60 } else { 90 };
+        let [wide] = Layout::horizontal([Constraint::Percentage(pct)])
+            .flex(Flex::Center)
+            .areas(area);
+        // body lines wider than the box wrap: count the rows they take (plus one spare, as
+        // word wrap can need more than the width alone says), so the buttons stay visible
+        let inner = (wide.width.saturating_sub(2) as usize).max(1);
+        let mut body_rows: usize = self
+            .body
+            .iter()
+            .map(|b| b.width().div_ceil(inner).max(1))
+            .sum();
+        if body_rows > self.body.len() {
+            body_rows += 1;
+        }
+        // everything but the names: body, blank, checkboxes, blank, buttons, borders
+        let fixed = body_rows + self.checkboxes.len() + 3 + 2;
+        let (names, title_note) = self.name_lines(
+            wide.width.saturating_sub(2) as usize,
+            (area.height as usize).saturating_sub(fixed + 1),
+        );
+        let extra = if names.is_empty() { 0 } else { names.len() + 1 };
+        let height = ((fixed + extra) as u16).min(area.height);
         let [v] = Layout::vertical([Constraint::Length(height)])
             .flex(Flex::Center)
             .areas(area);
-        let [r] = Layout::horizontal([Constraint::Percentage(60)])
-            .flex(Flex::Center)
-            .areas(v);
+        let r = Rect {
+            y: v.y,
+            height: v.height,
+            ..wide
+        };
         f.render_widget(Clear, r);
         let block_w = self.body.iter().map(|b| b.width()).max().unwrap_or(0);
         let mut lines: Vec<Line> = self
@@ -148,6 +203,10 @@ impl Dialog {
             })
             .collect();
         lines.push(Line::default());
+        if !names.is_empty() {
+            lines.extend(names);
+            lines.push(Line::default());
+        }
         for (i, (label, on)) in self.checkboxes.iter().enumerate() {
             let s = format!("[{}] {label}", if *on { "x" } else { " " });
             let style = if self.focus == i {
@@ -179,7 +238,7 @@ impl Dialog {
         );
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(Line::from(format!(" {} ", self.title.trim())).centered())
+            .title(Line::from(format!(" {}{title_note} ", self.title.trim())).centered())
             .border_style(Style::new().red());
         f.render_widget(
             Paragraph::new(lines)
@@ -187,6 +246,45 @@ impl Dialog {
                 .wrap(Wrap { trim: false }),
             r,
         );
+    }
+}
+
+impl Dialog {
+    /// The names in columns (row by row) as wide as the longest name, at most `max_rows` rows
+    /// from `names_scroll`, plus a title note when not all fit.
+    fn name_lines(&self, width: usize, max_rows: usize) -> (Vec<Line<'static>>, String) {
+        if self.names.is_empty() {
+            return (vec![], String::new());
+        }
+        let col_w = self.names.iter().map(|n| n.width()).max().unwrap_or(0) + 3;
+        // no empty columns: they would push a short list off center
+        let cols = (width / col_w).clamp(1, self.names.len());
+        let total = self.names.len().div_ceil(cols);
+        let shown_rows = total.min(max_rows.max(1));
+        let scroll = self.names_scroll.min(total - shown_rows);
+        self.names_page.set((shown_rows, total));
+        let lines = self
+            .names
+            .chunks(cols)
+            .skip(scroll)
+            .take(shown_rows)
+            .map(|row| {
+                let mut s: String = row
+                    .iter()
+                    .map(|n| format!("{n}{}", " ".repeat(col_w - n.width())))
+                    .collect();
+                // same width for every row, so the centered block stays aligned
+                s.push_str(&" ".repeat((cols - row.len()) * col_w));
+                Line::from(s).centered()
+            })
+            .collect();
+        let note = if shown_rows < total {
+            let shown = (self.names.len() - scroll * cols).min(shown_rows * cols);
+            format!(" — {shown} of {} shown", self.names.len())
+        } else {
+            String::new()
+        };
+        (lines, note)
     }
 }
 
@@ -294,6 +392,57 @@ mod tests {
         );
         let (l, r) = margins(&lines, "stopped containers: 2");
         assert!(l.abs_diff(r) <= 1, "block centered: {l} vs {r}");
+    }
+
+    #[test]
+    fn names_fill_columns_and_scroll() {
+        let names: Vec<String> = (0..60).map(|i| format!("global-dtt-dec-{i:02}b")).collect();
+        let mut d = Dialog::confirm(
+            "Bulk down (60 projects)",
+            vec!["Down 60 projects?".into()],
+            DialogAction::None,
+        )
+        .with_names(names);
+        let lines = rendered(&d, 100, 20);
+        let all = lines.join("\n");
+        assert!(all.contains("of 60 shown"), "{all}");
+        let row = lines
+            .iter()
+            .find(|l| l.contains("global-dtt-dec-00b"))
+            .expect("first name");
+        assert_eq!(row.matches("global-dtt-dec-").count(), 4, "{row}");
+        assert!(row.contains("global-dtt-dec-03b"), "row-major: {row}");
+        d.handle_key(k(KeyCode::PageDown));
+        let all = rendered(&d, 100, 20).join("\n");
+        assert!(!all.contains("global-dtt-dec-00b"), "scrolled: {all}");
+        assert_eq!(
+            d.handle_key(k(KeyCode::Enter)),
+            DialogOutcome::Cancelled,
+            "still on Cancel"
+        );
+    }
+
+    #[test]
+    fn buttons_stay_visible_when_the_body_wraps() {
+        let d = Dialog::confirm(
+            "Quit",
+            vec!["A bulk down is still running (40 running, 20 queued). Quit anyway?".into()],
+            DialogAction::Quit,
+        );
+        let all = rendered(&d, 80, 20).join("\n");
+        assert!(all.contains("Cancel") && all.contains("OK"), "{all}");
+    }
+
+    #[test]
+    fn few_names_show_without_scrolling() {
+        let d = Dialog::confirm("Bulk up (3 projects)", vec![], DialogAction::None)
+            .with_names(vec!["a".into(), "b".into(), "c".into()]);
+        let all = rendered(&d, 100, 20).join("\n");
+        assert!(!all.contains("shown"), "{all}");
+        assert!(all.contains("Bulk up (3 projects)"));
+        let lines = rendered(&d, 100, 20);
+        let (l, r) = margins(&lines, "a   b   c");
+        assert!(l.abs_diff(r) <= 3, "one short row is centered: {l} vs {r}");
     }
 
     #[test]

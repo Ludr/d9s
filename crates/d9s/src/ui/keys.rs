@@ -13,9 +13,27 @@ pub const GLOBAL: &[Hint] = &[
     ("ctrl+c", "quit"),
 ];
 
+/// Compose keys while bulk mode is on: actions apply to every filtered project.
+const COMPOSE_BULK: &[Hint] = &[
+    ("ctrl+b", "bulk off"),
+    ("enter", "containers"),
+    ("l", "logs"),
+    ("o", "output"),
+    ("u", "up all"),
+    ("R", "recreate all"),
+    ("d", "down all…"),
+    ("D", "down all"),
+    ("p", "pull all"),
+    ("b", "build all"),
+    ("r", "restart all"),
+    ("x", "start/stop all"),
+    ("ctrl+d", "forget all"),
+];
+
 /// Keys specific to a screen (global keys excluded).
-pub fn hints(screen: &Screen) -> Vec<Hint> {
+pub fn hints(screen: &Screen, bulk_mode: bool) -> Vec<Hint> {
     match screen {
+        Screen::List(ViewKind::Compose) if bulk_mode => COMPOSE_BULK.to_vec(),
         Screen::List(ViewKind::Containers { .. }) => vec![
             ("enter", "details"),
             ("l", "logs"),
@@ -28,6 +46,7 @@ pub fn hints(screen: &Screen) -> Vec<Hint> {
         Screen::List(ViewKind::Compose) => vec![
             ("enter", "containers"),
             ("l", "logs"),
+            ("o", "output"),
             ("u", "up"),
             ("R", "recreate"),
             ("d", "down…"),
@@ -37,6 +56,7 @@ pub fn hints(screen: &Screen) -> Vec<Hint> {
             ("r", "restart"),
             ("x", "start/stop"),
             ("ctrl+d", "forget"),
+            ("ctrl+b", "bulk"),
         ],
         Screen::List(ViewKind::Images) => {
             vec![("enter", "details"), ("P", "pull"), ("ctrl+d", "delete")]
