@@ -246,7 +246,8 @@ impl Dialog {
             return (vec![], String::new());
         }
         let col_w = self.names.iter().map(|n| n.width()).max().unwrap_or(0) + 3;
-        let cols = (width / col_w).max(1);
+        // no empty columns: they would push a short list off center
+        let cols = (width / col_w).clamp(1, self.names.len());
         let total = self.names.len().div_ceil(cols);
         let shown_rows = total.min(max_rows.max(1));
         let scroll = self.names_scroll.min(total - shown_rows);
@@ -417,6 +418,9 @@ mod tests {
         let all = rendered(&d, 100, 20).join("\n");
         assert!(!all.contains("shown"), "{all}");
         assert!(all.contains("Bulk up (3 projects)"));
+        let lines = rendered(&d, 100, 20);
+        let (l, r) = margins(&lines, "a   b   c");
+        assert!(l.abs_diff(r) <= 3, "one short row is centered: {l} vs {r}");
     }
 
     #[test]
