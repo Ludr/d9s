@@ -16,6 +16,10 @@ pub struct Config {
     pub log_tail: usize,
     /// Full resync interval.
     pub resync_seconds: u64,
+    /// Bulk mode: projects run at once for down, forget, restart and start/stop.
+    pub bulk_limit_stop: usize,
+    /// Bulk mode: projects run at once for up, recreate, pull and build.
+    pub bulk_limit_start: usize,
 }
 
 impl Default for Config {
@@ -25,6 +29,8 @@ impl Default for Config {
             default_view: "containers".into(),
             log_tail: 1000,
             resync_seconds: 30,
+            bulk_limit_stop: 64,
+            bulk_limit_start: 64,
         }
     }
 }
@@ -41,6 +47,8 @@ pub enum ConfigError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error("invalid config {path}: {message}")]
+    Invalid { path: PathBuf, message: String },
 }
 
 /// `$XDG_CONFIG_HOME/d9s/config.toml`, defaulting to `~/.config/d9s/config.toml` (also on macOS).
@@ -58,7 +66,24 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         return Ok(Config::default());
     };
     match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(|source| ConfigError::Parse { path, source }),
+        Ok(text) => {
+            let c: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+                path: path.clone(),
+                source,
+            })?;
+            for (name, v) in [
+                ("bulk_limit_stop", c.bulk_limit_stop),
+                ("bulk_limit_start", c.bulk_limit_start),
+            ] {
+                if v == 0 {
+                    return Err(ConfigError::Invalid {
+                        path,
+                        message: format!("{name} must be at least 1"),
+                    });
+                }
+            }
+            Ok(c)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(source) => Err(ConfigError::Read { path, source }),
     }
@@ -67,6 +92,34 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_limits_default_to_64_and_can_be_set() {
+        assert_eq!(
+            (
+                Config::default().bulk_limit_stop,
+                Config::default().bulk_limit_start
+            ),
+            (64, 64)
+        );
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.toml");
+        std::fs::write(&p, "bulk_limit_stop = 10\nbulk_limit_start = 3\n").unwrap();
+        let c = load(Some(&p)).unwrap();
+        assert_eq!((c.bulk_limit_stop, c.bulk_limit_start), (10, 3));
+    }
+
+    #[test]
+    fn bulk_limit_zero_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.toml");
+        std::fs::write(&p, "bulk_limit_start = 0\n").unwrap();
+        let e = load(Some(&p)).unwrap_err().to_string();
+        assert!(
+            e.contains("bulk_limit_start") && e.contains("at least 1"),
+            "{e}"
+        );
+    }
 
     #[test]
     fn config_missing_file_is_default() {

@@ -105,6 +105,9 @@ default_view = "containers"
 log_tail = 1000
 # Full re-list interval in seconds, on top of the event stream
 resync_seconds = 30
+# Bulk mode: how many projects run at once
+bulk_limit_stop = 64    # down, forget, restart, start/stop
+bulk_limit_start = 64   # up, recreate, pull, build
 ```
 
 Remembered Compose projects are kept in `~/.local/state/d9s/projects.json`. Logs go to
