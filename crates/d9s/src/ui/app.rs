@@ -274,6 +274,8 @@ pub struct App {
     pub contexts: Vec<crate::docker::endpoint::ContextInfo>,
     /// Running containers on screen after the last render; the main loop streams their stats.
     pub visible_running: Vec<String>,
+    /// Compose actions apply to every filtered project (`ctrl+b`).
+    pub bulk_mode: bool,
 }
 
 impl App {
@@ -308,6 +310,7 @@ impl App {
             outputs: Vec::new(),
             contexts: Vec::new(),
             visible_running: Vec::new(),
+            bulk_mode: false,
         }
         .with_initial_requests()
     }
@@ -494,6 +497,7 @@ impl App {
         self.filters.clear();
         self.selected.clear();
         self.selected_ids.clear();
+        self.bulk_mode = false;
         self.set_status(format!("switched to {name}"), false);
     }
 
@@ -505,6 +509,9 @@ impl App {
     pub fn goto(&mut self, v: ViewKind) {
         if v == ViewKind::Contexts {
             self.requests.push(Request::ListContexts);
+        }
+        if v != ViewKind::Compose {
+            self.bulk_mode = false;
         }
         self.nav = vec![Screen::List(v)];
         self.close_logs_if_unused();
@@ -702,6 +709,13 @@ impl App {
             return Effect::Quit;
         }
         self.dirty = true;
+        // ctrl+<letter> is never text: keep the prompt as it is
+        if matches!(self.mode, Mode::Command(_) | Mode::Filter(_))
+            && k.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(k.code, KeyCode::Char(_))
+        {
+            return Effect::None;
+        }
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Command(buf) => self.key_command(buf, k),
             Mode::Filter(buf) => self.key_filter(buf, k),
@@ -856,6 +870,14 @@ impl App {
     }
 
     fn key_normal(&mut self, k: KeyEvent) -> Effect {
+        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('b') {
+            if self.screen() == &Screen::List(ViewKind::Compose) {
+                self.bulk_mode = !self.bulk_mode;
+            } else {
+                self.set_status("bulk mode works in the compose view", true);
+            }
+            return Effect::None;
+        }
         match k.code {
             KeyCode::Char(':') => {
                 self.mode = Mode::Command(String::new());
@@ -935,7 +957,7 @@ impl App {
             chrome::render_prompt(f, a.prompt, *sigil, text, &shown);
         }
         let screen = self.screen().clone();
-        let hints = chrome::all_hints(&screen);
+        let hints = chrome::all_hints(&screen, self.bulk_mode);
         let info = self.header_info();
         if a.big {
             chrome::render_big_header(f, a.header, &info, &hints);
@@ -947,12 +969,19 @@ impl App {
             Screen::List(v) => {
                 let mut spec = views::list_spec(self, v);
                 spec.rows = filter_rows(spec.rows, self.filter_of(v));
+                let bulk = (self.bulk_mode && v == &ViewKind::Compose).then(|| {
+                    Line::from(Span::styled(
+                        " BULK ",
+                        Style::new().fg(chrome::ORANGE).bold(),
+                    ))
+                });
                 chrome::render_frame(
                     f,
                     a.frame,
                     &v.title(),
                     Some(spec.rows.len()),
                     self.filter_of(v),
+                    bulk,
                 );
                 let sel = self.selection_in(v, &spec.rows);
                 self.set_selection(v, &spec.rows, sel);
@@ -962,7 +991,7 @@ impl App {
                 views::after_list_render(self, v, &spec.rows[offset.min(end)..end]);
             }
             Screen::Help => {
-                chrome::render_frame(f, a.frame, "help", None, "");
+                chrome::render_frame(f, a.frame, "help", None, "", None);
                 self.visible_running.clear();
                 let under = self.nav.iter().rev().nth(1).cloned();
                 let unavailable = match &self.compose {
@@ -972,7 +1001,7 @@ impl App {
                 help::render(f, body, under.as_ref(), unavailable);
             }
             other => {
-                chrome::render_frame(f, a.frame, &screen_title(other), None, "");
+                chrome::render_frame(f, a.frame, &screen_title(other), None, "", None);
                 self.visible_running.clear();
                 views::render_screen(self, f, body, other)
             }
@@ -1071,6 +1100,60 @@ mod tests {
     }
     fn app() -> App {
         App::new(&Config::default())
+    }
+
+    #[test]
+    fn ctrl_b_toggles_bulk_mode_in_compose_view() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(ctrl('b'));
+        assert!(a.bulk_mode);
+        assert!(crate::ui::testing::render_to_string(&mut a, 120, 10).contains("BULK"));
+        a.handle_key(ctrl('b'));
+        assert!(!a.bulk_mode);
+        assert!(!crate::ui::testing::render_to_string(&mut a, 120, 10).contains("BULK"));
+    }
+
+    #[test]
+    fn ctrl_b_outside_compose_view_only_explains() {
+        let mut a = app(); // containers view
+        a.handle_key(ctrl('b'));
+        assert!(!a.bulk_mode);
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "bulk mode works in the compose view"
+        );
+    }
+
+    #[test]
+    fn bulk_mode_survives_pushed_screens_but_not_view_switches() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(ctrl('b'));
+        a.push(Screen::Help);
+        a.pop();
+        assert!(a.bulk_mode, "push/pop keeps it");
+        a.handle_key(code(KeyCode::Right));
+        assert!(!a.bulk_mode, "another view turns it off");
+    }
+
+    #[test]
+    fn bulk_mode_ends_on_context_switch() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(ctrl('b'));
+        a.on_switched(Some("other".into()), "tcp://other:2375".into());
+        assert!(!a.bulk_mode);
+    }
+
+    #[test]
+    fn ctrl_b_in_filter_prompt_is_ignored() {
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(key('/'));
+        a.handle_key(ctrl('b'));
+        assert_eq!(a.filter_of(&ViewKind::Compose), "");
+        assert!(!a.bulk_mode);
     }
 
     #[test]

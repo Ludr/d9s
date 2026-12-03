@@ -22,7 +22,7 @@ pub fn render(
         "This view",
         Style::new().bold().cyan(),
     ))];
-    for (k, d) in for_screen.map(hints).unwrap_or_default() {
+    for (k, d) in for_screen.map(|s| hints(s, false)).unwrap_or_default() {
         let desc = match compose_unavailable {
             Some(why) if compose_view && COMPOSE_CLI_KEYS.contains(&k) => Span::styled(
                 format!("{d} (unavailable: {why})"),

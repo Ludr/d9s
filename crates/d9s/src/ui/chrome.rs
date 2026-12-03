@@ -74,14 +74,26 @@ pub fn areas(area: Rect, prompt: bool) -> Areas {
 }
 
 fn frame_block(title: Line<'_>) -> Block<'_> {
+    frame_block_colored(title, BLUE)
+}
+
+fn frame_block_colored(title: Line<'_>, color: Color) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Plain)
-        .border_style(Style::new().fg(BLUE))
+        .border_style(Style::new().fg(color))
         .title(title.alignment(Alignment::Center))
 }
 
-/// The bordered box around the screen; `count` and `filter` only for lists.
-pub fn render_frame(f: &mut Frame, area: Rect, title: &str, count: Option<usize>, filter: &str) {
+/// The bordered box around the screen; `count` and `filter` only for lists. `bulk`: the bulk
+/// mode label (and totals), drawn after the filter on an orange border.
+pub fn render_frame(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    count: Option<usize>,
+    filter: &str,
+    bulk: Option<Line<'static>>,
+) {
     let mut spans = vec![
         Span::raw(" "),
         Span::styled(title.to_string(), Style::new().cyan().bold()),
@@ -96,7 +108,12 @@ pub fn render_frame(f: &mut Frame, area: Rect, title: &str, count: Option<usize>
         ));
     }
     spans.push(Span::raw(" "));
-    f.render_widget(frame_block(Line::from(spans)), area);
+    let color = if bulk.is_some() { ORANGE } else { BLUE };
+    if let Some(b) = bulk {
+        spans.push(Span::styled("─", Style::new().fg(color)));
+        spans.extend(b.spans);
+    }
+    f.render_widget(frame_block_colored(Line::from(spans), color), area);
 }
 
 /// The open `:` command or `/` filter prompt, boxed like k9s: the typed text, a cursor, and
@@ -231,8 +248,8 @@ fn render_hint_columns(f: &mut Frame, area: Rect, hints: &[Hint]) {
 }
 
 /// The screen's hints followed by the global ones.
-pub fn all_hints(screen: &crate::ui::app::Screen) -> Vec<Hint> {
-    keys::hints(screen)
+pub fn all_hints(screen: &crate::ui::app::Screen, bulk_mode: bool) -> Vec<Hint> {
+    keys::hints(screen, bulk_mode)
         .into_iter()
         .chain(keys::GLOBAL.iter().copied())
         .collect()
@@ -265,4 +282,28 @@ pub fn hint_spans(hints: &[Hint]) -> Vec<Span<'static>> {
         spans.push(Span::styled(format!(" {d}"), Style::new().dark_gray()));
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corner(bulk: Option<Line<'static>>) -> (Color, String) {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 5)).unwrap();
+        t.draw(|f| render_frame(f, f.area(), "compose", Some(3), "", bulk.clone()))
+            .unwrap();
+        let b = t.backend().buffer().clone();
+        let top: String = (0..40).map(|x| b[(x, 0)].symbol().to_string()).collect();
+        (b[(0, 0)].fg, top)
+    }
+
+    #[test]
+    fn bulk_frame_is_orange_and_labelled() {
+        let (fg, top) = corner(Some(Line::from(" BULK ")));
+        assert_eq!(fg, ORANGE);
+        assert!(top.contains("BULK"), "{top}");
+        let (fg, top) = corner(None);
+        assert_eq!(fg, BLUE);
+        assert!(!top.contains("BULK"), "{top}");
+    }
 }

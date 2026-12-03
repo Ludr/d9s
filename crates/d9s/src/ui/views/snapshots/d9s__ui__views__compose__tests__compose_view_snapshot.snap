@@ -10,4 +10,4 @@ expression: "crate::ui::testing::render_to_string(&mut a, 120, 8)"
 │old                 compose file missing                               compose.yaml       /gone/old                   │
 │shop                running 2/3           db, web, worker              compose.yaml       /home/me/shop               │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-  <compose>   <enter> containers <l> logs <u> up <R> recreate <d> down… <D> down now <p> pull <b> build <r> restart <x>
+  <compose>   <enter> containers <l> logs <o> output <u> up <R> recreate <d> down… <D> down now <p> pull <b> build <r> r
