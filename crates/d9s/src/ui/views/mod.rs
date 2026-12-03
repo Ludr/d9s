@@ -178,6 +178,7 @@ pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
             crate::docker::actions::Action::RemoveVolume { name, force },
         )),
         DialogAction::Prune(_) => unreachable!("handled above"),
+        DialogAction::Quit => Some(Effect::Quit),
         DialogAction::Bulk(plan) => {
             app.start_bulk(*plan, volumes, rmi);
             None

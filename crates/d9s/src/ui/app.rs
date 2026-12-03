@@ -876,7 +876,26 @@ impl App {
 
     pub fn handle_key(&mut self, k: KeyEvent) -> Effect {
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
-            return Effect::Quit;
+            let asking =
+                matches!(&self.mode, Mode::Dialog(d) if d.on_confirm == DialogAction::Quit);
+            match self.bulk.as_ref().filter(|b| b.is_running()) {
+                Some(b) if !asking => {
+                    let t = b.totals();
+                    self.mode = Mode::Dialog(Dialog::confirm(
+                        "Quit",
+                        vec![format!(
+                            "A bulk {} is still running ({} running, {} queued). Quit anyway?",
+                            b.verb.word(),
+                            t.running,
+                            t.queued
+                        )],
+                        DialogAction::Quit,
+                    ));
+                    self.dirty = true;
+                    return Effect::None;
+                }
+                _ => return Effect::Quit,
+            }
         }
         self.dirty = true;
         // ctrl+<letter> is never text: keep the prompt as it is
@@ -1274,6 +1293,63 @@ mod tests {
     }
     fn app() -> App {
         App::new(&Config::default())
+    }
+
+    fn app_with_running_bulk(running: usize, queued: usize) -> App {
+        use crate::ui::bulk::{Bulk, Item, ItemState, Verb, Work};
+        let mut a = app();
+        let item = |i: usize, state: ItemState| Item {
+            name: format!("p{i}"),
+            work: Work::Api(crate::docker::actions::Action::ProjectRestart {
+                name: format!("p{i}"),
+                ids: vec![],
+            }),
+            state,
+            output: Some(i),
+        };
+        a.bulk = Some(Bulk {
+            verb: Verb::Down,
+            endpoint: None,
+            items: (0..running)
+                .map(|i| item(i, ItemState::Running))
+                .chain((running..running + queued).map(|i| item(i, ItemState::Queued)))
+                .collect(),
+            limit: running,
+            totals_hidden: false,
+        });
+        a
+    }
+
+    #[test]
+    fn ctrl_c_asks_while_a_bulk_action_runs() {
+        let mut a = app_with_running_bulk(40, 20);
+        assert_eq!(a.handle_key(ctrl('c')), Effect::None);
+        let Mode::Dialog(d) = &a.mode else {
+            panic!("no question: {:?}", a.mode)
+        };
+        assert_eq!(d.title, "Quit");
+        assert_eq!(
+            d.body[0],
+            "A bulk down is still running (40 running, 20 queued). Quit anyway?"
+        );
+        assert_eq!(
+            a.handle_key(code(KeyCode::Enter)),
+            Effect::None,
+            "Cancel focused"
+        );
+        assert_eq!(a.mode, Mode::Normal);
+        a.handle_key(ctrl('c'));
+        a.handle_key(code(KeyCode::Right));
+        assert_eq!(a.handle_key(code(KeyCode::Enter)), Effect::Quit, "OK quits");
+        a.handle_key(ctrl('c'));
+        assert_eq!(a.handle_key(ctrl('c')), Effect::Quit, "ctrl+c twice quits");
+    }
+
+    #[test]
+    fn ctrl_c_quits_at_once_without_a_running_bulk() {
+        assert_eq!(app().handle_key(ctrl('c')), Effect::Quit);
+        let mut a = app_with_running_bulk(0, 0);
+        assert_eq!(a.handle_key(ctrl('c')), Effect::Quit);
     }
 
     #[test]

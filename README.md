@@ -76,7 +76,7 @@ Type `:` and a view name (tab completes). `?` shows the keys for the current vie
 | View | Command | Keys |
 |---|---|---|
 | Containers | `:containers`, `:c` | `enter` config (summary, `y` raw JSON) · `l` logs · `s` shell · `r` restart · `x` start/stop · `p` pause/unpause · `ctrl+d` delete |
-| Compose | `:compose`, `:project` | `enter` its containers · `l` logs of all services · `u` up · `R` up with `--force-recreate` · `d` down (asks; opt-in volumes/images) · `D` down without asking · `p` pull · `b` build · `r` restart · `x` start/stop · `ctrl+d` forget a down project |
+| Compose | `:compose`, `:project` | `enter` its containers · `l` logs of all services · `u` up · `R` up with `--force-recreate` · `d` down (asks; opt-in volumes/images) · `D` down without asking · `p` pull · `b` build · `r` restart · `x` start/stop · `ctrl+d` forget a down project · `o` its last output · `ctrl+b` bulk mode |
 | Images | `:images`, `:i` | `enter` details · `P` re-pull · `ctrl+d` delete |
 | Volumes | `:volumes`, `:v` | `enter` details · `ctrl+d` delete |
 | Networks | `:networks`, `:n` | `enter` details · `ctrl+d` delete |
@@ -119,6 +119,21 @@ detail.
 Compose actions run the host's `docker compose` (v2 or newer; the standalone
 `docker-compose` v2 binary works too). They run against the same engine d9s is connected to.
 Without Compose, d9s still lists projects from labels; only the actions are unavailable.
+
+### Bulk mode
+
+`ctrl+b` in the compose view switches bulk mode on (orange border, `BULK` in the title):
+`u`, `d`/`D`, `R`, `r`, `x`, `p`, `b` and `ctrl+d` then act on every project the `/` filter
+shows, e.g. `/shop-` → `ctrl+b` → `D` takes all `shop-…` projects down. Every bulk action asks
+first and lists the projects by name; projects an action can't apply to are skipped and
+counted.
+
+Projects run in parallel, up to `bulk_limit_stop` (down, forget, restart, start/stop) and
+`bulk_limit_start` (up, recreate, pull, build) at a time, 64 by default (see
+[Configuration](#configuration)). They run against the engine you confirmed on, even if you
+switch context meanwhile. The list shows each project's progress, failures stay marked with
+`✗`, and `o` opens a project's output. `ctrl+b` while a bulk action runs cancels the projects
+not started yet; the running ones finish. `ctrl+c` asks before quitting during a bulk action.
 
 The Compose integration lives in its own crate,
 [`d9s-compose`](https://crates.io/crates/d9s-compose), which you can use from other

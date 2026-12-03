@@ -33,6 +33,8 @@ pub enum DialogAction {
     },
     /// Checkbox 0: all unused images, 1: volumes. Holds the disk usage for the preview.
     Prune(Box<Option<crate::docker::df::DiskUsage>>),
+    /// Quit d9s (asked while a bulk action runs).
+    Quit,
     /// A bulk action on these projects; for down, checkboxes as in `ComposeDown`.
     Bulk(Box<crate::ui::bulk::Plan>),
 }
