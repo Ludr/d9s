@@ -758,7 +758,8 @@ mod tests {
         );
         assert!(a.bulk_mode, "mode unchanged");
         let t = screen_text(&mut a);
-        assert_eq!(t.matches("· cancelled").count(), 2, "{t}");
+        assert_eq!(t.matches("down ·").count(), 2, "status kept, marked: {t}");
+        assert!(!t.contains("· cancelled"), "{t}");
         assert!(t.contains('▶'), "the running one keeps running: {t}");
     }
 

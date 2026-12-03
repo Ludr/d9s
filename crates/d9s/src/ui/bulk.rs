@@ -218,7 +218,8 @@ pub fn cancellable(app: &App) -> bool {
 }
 
 /// The STATUS cell for a project in the bulk action; `None` shows its normal status. A failed
-/// project keeps its compose status (`status`), marked with `✗`; `o` shows why it failed.
+/// or cancelled project keeps its compose status (`status`), marked with `✗` or `·`; `o` shows
+/// why it failed.
 pub fn cell_text(state: &ItemState, verb: Verb, status: &str) -> Option<(String, Style)> {
     Some(match state {
         ItemState::Done => return None,
@@ -228,7 +229,7 @@ pub fn cell_text(state: &ItemState, verb: Verb, status: &str) -> Option<(String,
             Style::new().fg(Color::Yellow),
         ),
         ItemState::Failed(_) => (format!("{status} ✗"), Style::new().fg(Color::Red)),
-        ItemState::Cancelled => ("· cancelled".into(), Style::new().fg(Color::DarkGray)),
+        ItemState::Cancelled => (format!("{status} ·"), Style::new().fg(Color::DarkGray)),
     })
 }
 
