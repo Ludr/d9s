@@ -127,7 +127,7 @@ for free and are included (my call).
 
 - The STATUS cell of a project in the running bulk action shows its bulk state instead of
   the normal status:
-  `· queued`, `▶ <verb>…` (e.g. `▶ down…`), `✗ failed (exit 1)` / `✗ <error>`,
+  `· queued`, `▶ <verb>…` (e.g. `▶ down…`), `running 1/1 ✗` (the compose status, marked failed; user's decision — `o` shows why),
   `· cancelled`.
 - When a project finishes successfully, its row shows its normal status again (down,
   running 3/3, …), so success needs no extra marker.

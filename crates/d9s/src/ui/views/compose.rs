@@ -40,7 +40,7 @@ pub fn spec(app: &App) -> ListSpec {
         .map(|p| {
             let bulk = crate::ui::bulk::shown(app).and_then(|b| {
                 b.state_of(&p.key.name)
-                    .and_then(|s| crate::ui::bulk::cell_text(s, b.verb))
+                    .and_then(|s| crate::ui::bulk::cell_text(s, b.verb, &status_text(&p.status)))
             });
             let style = match p.status {
                 ProjectStatus::Running { running, total } if running == total => {
@@ -654,6 +654,25 @@ mod tests {
     }
 
     #[test]
+    fn failed_rows_keep_their_compose_status_and_the_filter_sees_it() {
+        use crate::ui::app::AppMsg::OutputDone;
+        let mut a = bulk_down_with_limit(3);
+        let r = runs(&a.take_requests());
+        a.on_msg(OutputDone(r[0].0, Err("exit code 1".into())));
+        let t = screen_text(&mut a);
+        assert!(t.contains("down ✗"), "{t}");
+        assert!(!t.contains("failed (exit"), "{t}");
+        a.filters.clear();
+        filter(&mut a, "down");
+        let ids: Vec<_> = a
+            .visible_rows(&ViewKind::Compose)
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert!(ids.contains(&"p-a".to_string()), "{ids:?}");
+    }
+
+    #[test]
     fn leaving_bulk_mode_clears_the_bulk_states() {
         use crate::ui::app::AppMsg::OutputDone;
         let mut a = bulk_down_with_limit(3);
@@ -662,7 +681,7 @@ mod tests {
         a.on_msg(OutputDone(r[1].0, Ok(())));
         a.on_msg(OutputDone(r[2].0, Ok(())));
         let t = screen_text(&mut a);
-        assert!(t.contains("✗ failed (exit 1)"), "{t}");
+        assert!(t.contains("down ✗"), "{t}");
         assert!(t.contains("BULK down ✓ 2 ✗ 1 ▶ 0 · 0"), "{t}");
         a.handle_key(code(KeyCode::Esc)); // clears the filter
         a.handle_key(code(KeyCode::Esc)); // leaves bulk mode
@@ -683,7 +702,7 @@ mod tests {
         a.on_msg(OutputDone(r[0].0, Err("exit code 1".into())));
         a.set_bulk_mode(false);
         assert!(
-            screen_text(&mut a).contains("✗ failed (exit 1)"),
+            screen_text(&mut a).contains("down ✗"),
             "still running: progress stays"
         );
         a.on_msg(OutputDone(r[1].0, Ok(())));

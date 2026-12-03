@@ -217,8 +217,9 @@ pub fn cancellable(app: &App) -> bool {
         && shown(app).is_some_and(|b| b.is_running())
 }
 
-/// The STATUS cell for a project in the bulk action; `None` shows its normal status.
-pub fn cell_text(state: &ItemState, verb: Verb) -> Option<(String, Style)> {
+/// The STATUS cell for a project in the bulk action; `None` shows its normal status. A failed
+/// project keeps its compose status (`status`), marked with `✗`; `o` shows why it failed.
+pub fn cell_text(state: &ItemState, verb: Verb, status: &str) -> Option<(String, Style)> {
     Some(match state {
         ItemState::Done => return None,
         ItemState::Queued => ("· queued".into(), Style::new().fg(Color::DarkGray)),
@@ -226,13 +227,7 @@ pub fn cell_text(state: &ItemState, verb: Verb) -> Option<(String, Style)> {
             format!("▶ {}…", verb.word()),
             Style::new().fg(Color::Yellow),
         ),
-        ItemState::Failed(e) => (
-            match e.strip_prefix("exit code ") {
-                Some(n) => format!("✗ failed (exit {n})"),
-                None => format!("✗ {e}"),
-            },
-            Style::new().fg(Color::Red),
-        ),
+        ItemState::Failed(_) => (format!("{status} ✗"), Style::new().fg(Color::Red)),
         ItemState::Cancelled => ("· cancelled".into(), Style::new().fg(Color::DarkGray)),
     })
 }
