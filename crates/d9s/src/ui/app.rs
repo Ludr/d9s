@@ -1094,6 +1094,13 @@ impl App {
                     self.filters.remove(&v);
                     return Effect::None;
                 }
+                if k.code == KeyCode::Esc
+                    && self.bulk_mode
+                    && self.screen() == &Screen::List(ViewKind::Compose)
+                {
+                    self.set_bulk_mode(false);
+                    return Effect::None;
+                }
                 if let Some(e) = views::on_back(self) {
                     return e;
                 }

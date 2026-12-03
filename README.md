@@ -133,7 +133,7 @@ Projects run in parallel, up to `bulk_limit_stop` (down, forget, restart, start/
 [Configuration](#configuration)). They run against the engine you confirmed on, even if you
 switch context meanwhile. The list shows each project's progress, failures stay marked with
 `✗`, and `o` opens a project's output. `ctrl+b` while a bulk action runs cancels the projects
-not started yet; the running ones finish. `ctrl+c` asks before quitting during a bulk action.
+not started yet; the running ones finish. `esc` clears the filter, a second `esc` (or `ctrl+b`) leaves bulk mode. `ctrl+c` asks before quitting during a bulk action.
 
 The Compose integration lives in its own crate,
 [`d9s-compose`](https://crates.io/crates/d9s-compose), which you can use from other

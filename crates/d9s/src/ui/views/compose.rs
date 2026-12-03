@@ -799,6 +799,31 @@ mod tests {
     }
 
     #[test]
+    fn esc_clears_the_filter_then_ends_bulk_mode() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(code(KeyCode::Esc));
+        assert_eq!(a.filter_of(&ViewKind::Compose), "");
+        assert!(a.bulk_mode, "first esc only clears the filter");
+        a.handle_key(code(KeyCode::Esc));
+        assert!(!a.bulk_mode, "second esc ends bulk mode");
+        assert_eq!(a.screen(), &Screen::List(ViewKind::Compose));
+    }
+
+    #[test]
+    fn esc_ends_bulk_mode_without_touching_a_running_bulk() {
+        let mut a = bulk_down_with_limit(1);
+        a.filters.clear();
+        a.handle_key(code(KeyCode::Esc));
+        assert!(!a.bulk_mode);
+        assert_eq!(
+            a.bulk.as_ref().unwrap().totals().queued,
+            2,
+            "nothing cancelled"
+        );
+    }
+
+    #[test]
     fn o_opens_the_projects_latest_output() {
         let mut a = bulk_down_with_limit(3);
         let r = runs(&a.take_requests());
