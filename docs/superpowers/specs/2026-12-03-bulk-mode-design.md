@@ -96,8 +96,12 @@ for free and are included (my call).
 
 ### Running
 
-- At most 64 projects run at the same time, for every action; the rest wait in a queue in
-  list order. 64 is a constant, not configurable for now (user's decision).
+- Two limits on how many projects run at the same time; the rest wait in a queue in list
+  order. Both are `config.toml` settings and default to 64 (user's decision):
+  - `bulk_limit_stop` for down, forget, restart and start/stop;
+  - `bulk_limit_start` for up, recreate, pull and build.
+  A value of 0 is rejected when the config loads (it would never run anything). Forget
+  needs no runs, so its limit has nothing to do in practice; it is listed for consistency.
   Measured on the user's 96-core host with 40 throwaway projects: 40 parallel ups took
   1.4 s, 40 parallel downs of containers that ignore SIGTERM 10.7 s (vs 104.6 s with 4 at
   a time); the host showed no strain and nothing failed.
