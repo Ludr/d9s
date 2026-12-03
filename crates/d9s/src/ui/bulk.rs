@@ -2,6 +2,8 @@
 //! limited number at a time against the engine it was confirmed on.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
 
 use crate::docker::actions::{Action, ComposeOp};
 use crate::docker::endpoint::Endpoint;
@@ -85,7 +87,6 @@ pub enum ItemState {
     Running,
     Done,
     Failed(String),
-    #[allow(dead_code)] // used from the next step (cancel and progress)
     Cancelled,
 }
 
@@ -163,7 +164,6 @@ impl Bulk {
     }
 
     /// Queued → Cancelled (running items finish normally); how many were cancelled.
-    #[allow(dead_code)] // used from the next step (cancel and progress)
     pub fn cancel(&mut self) -> usize {
         let mut n = 0;
         for it in &mut self.items {
@@ -194,7 +194,6 @@ impl Bulk {
         t
     }
 
-    #[allow(dead_code)] // used from the next step (cancel and progress)
     pub fn state_of(&self, name: &str) -> Option<&ItemState> {
         self.items
             .iter()
@@ -209,6 +208,71 @@ impl Bulk {
                 it.state = ItemState::Done;
             }
         }
+    }
+}
+
+/// The bulk action whose progress the compose list shows: only on the engine it runs against,
+/// so same-named projects elsewhere don't look busy.
+pub fn shown(app: &App) -> Option<&Bulk> {
+    app.bulk
+        .as_ref()
+        .filter(|b| b.endpoint.is_some() && b.endpoint == app.engine.endpoint)
+}
+
+/// The STATUS cell for a project in the bulk action; `None` shows its normal status.
+pub fn cell_text(state: &ItemState, verb: Verb) -> Option<(String, Style)> {
+    Some(match state {
+        ItemState::Done => return None,
+        ItemState::Queued => ("· queued".into(), Style::new().fg(Color::DarkGray)),
+        ItemState::Running => (
+            format!("▶ {}…", verb.word()),
+            Style::new().fg(Color::Yellow),
+        ),
+        ItemState::Failed(e) => (
+            match e.strip_prefix("exit code ") {
+                Some(n) => format!("✗ failed (exit {n})"),
+                None => format!("✗ {e}"),
+            },
+            Style::new().fg(Color::Red),
+        ),
+        ItemState::Cancelled => ("· cancelled".into(), Style::new().fg(Color::DarkGray)),
+    })
+}
+
+/// What follows the frame title of the compose list, and whether the border is orange:
+/// ` BULK ` in bulk mode, plus the totals while they're shown.
+pub fn title_line(app: &App) -> Option<(Line<'static>, bool)> {
+    let totals = shown(app)
+        .filter(|b| b.is_running() || (app.bulk_mode && !b.totals_hidden))
+        .map(|b| {
+            let t = b.totals();
+            let mut s = format!(
+                "{} ✓ {} ✗ {} ▶ {} · {}",
+                b.verb.word(),
+                t.done,
+                t.failed,
+                t.running,
+                t.queued
+            );
+            if t.cancelled > 0 {
+                s.push_str(&format!(" cancelled {}", t.cancelled));
+            }
+            s
+        });
+    let orange = Style::new().fg(crate::ui::chrome::ORANGE).bold();
+    match (app.bulk_mode, totals) {
+        (true, t) => {
+            let mut spans = vec![Span::styled(" BULK ", orange)];
+            if let Some(t) = t {
+                spans.push(Span::styled(format!("{t} "), orange));
+            }
+            Some((Line::from(spans), true))
+        }
+        (false, Some(t)) => Some((
+            Line::from(Span::styled(format!(" {t} "), Style::new().bold())),
+            false,
+        )),
+        (false, None) => None,
     }
 }
 

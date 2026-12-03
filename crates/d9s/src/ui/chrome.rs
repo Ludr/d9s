@@ -85,14 +85,14 @@ fn frame_block_colored(title: Line<'_>, color: Color) -> Block<'_> {
 }
 
 /// The bordered box around the screen; `count` and `filter` only for lists. `bulk`: the bulk
-/// mode label (and totals), drawn after the filter on an orange border.
+/// label and totals, drawn after the filter; `true` makes the border orange (bulk mode).
 pub fn render_frame(
     f: &mut Frame,
     area: Rect,
     title: &str,
     count: Option<usize>,
     filter: &str,
-    bulk: Option<Line<'static>>,
+    bulk: Option<(Line<'static>, bool)>,
 ) {
     let mut spans = vec![
         Span::raw(" "),
@@ -108,8 +108,12 @@ pub fn render_frame(
         ));
     }
     spans.push(Span::raw(" "));
-    let color = if bulk.is_some() { ORANGE } else { BLUE };
-    if let Some(b) = bulk {
+    let color = if bulk.as_ref().is_some_and(|b| b.1) {
+        ORANGE
+    } else {
+        BLUE
+    };
+    if let Some((b, _)) = bulk {
         spans.push(Span::styled("─", Style::new().fg(color)));
         spans.extend(b.spans);
     }
@@ -288,7 +292,7 @@ pub fn hint_spans(hints: &[Hint]) -> Vec<Span<'static>> {
 mod tests {
     use super::*;
 
-    fn corner(bulk: Option<Line<'static>>) -> (Color, String) {
+    fn corner(bulk: Option<(Line<'static>, bool)>) -> (Color, String) {
         let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 5)).unwrap();
         t.draw(|f| render_frame(f, f.area(), "compose", Some(3), "", bulk.clone()))
             .unwrap();
@@ -299,7 +303,7 @@ mod tests {
 
     #[test]
     fn bulk_frame_is_orange_and_labelled() {
-        let (fg, top) = corner(Some(Line::from(" BULK ")));
+        let (fg, top) = corner(Some((Line::from(" BULK "), true)));
         assert_eq!(fg, ORANGE);
         assert!(top.contains("BULK"), "{top}");
         let (fg, top) = corner(None);

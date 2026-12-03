@@ -636,8 +636,19 @@ impl App {
         self.filters.clear();
         self.selected.clear();
         self.selected_ids.clear();
-        self.bulk_mode = false;
+        self.set_bulk_mode(false);
         self.set_status(format!("switched to {name}"), false);
+    }
+
+    /// Turning bulk mode off also dismisses the last bulk action's totals.
+    pub fn set_bulk_mode(&mut self, on: bool) {
+        if self.bulk_mode
+            && !on
+            && let Some(b) = self.bulk.as_mut()
+        {
+            b.totals_hidden = true;
+        }
+        self.bulk_mode = on;
     }
 
     pub fn take_requests(&mut self) -> Vec<Request> {
@@ -650,7 +661,7 @@ impl App {
             self.requests.push(Request::ListContexts);
         }
         if v != ViewKind::Compose {
-            self.bulk_mode = false;
+            self.set_bulk_mode(false);
         }
         self.nav = vec![Screen::List(v)];
         self.close_logs_if_unused();
@@ -1030,8 +1041,15 @@ impl App {
 
     fn key_normal(&mut self, k: KeyEvent) -> Effect {
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('b') {
-            if self.screen() == &Screen::List(ViewKind::Compose) {
-                self.bulk_mode = !self.bulk_mode;
+            if self.screen() == &Screen::List(ViewKind::Compose)
+                && let Some(b) = self.bulk.as_mut().filter(|b| b.is_running())
+            {
+                let n = b.cancel();
+                let word = b.verb.word();
+                self.set_status(format!("bulk {word} cancelled: {n} not started"), false);
+            } else if self.screen() == &Screen::List(ViewKind::Compose) {
+                let on = !self.bulk_mode;
+                self.set_bulk_mode(on);
             } else {
                 self.set_status("bulk mode works in the compose view", true);
             }
@@ -1128,12 +1146,9 @@ impl App {
             Screen::List(v) => {
                 let mut spec = views::list_spec(self, v);
                 spec.rows = filter_rows(spec.rows, self.filter_of(v));
-                let bulk = (self.bulk_mode && v == &ViewKind::Compose).then(|| {
-                    Line::from(Span::styled(
-                        " BULK ",
-                        Style::new().fg(chrome::ORANGE).bold(),
-                    ))
-                });
+                let bulk = (v == &ViewKind::Compose)
+                    .then(|| crate::ui::bulk::title_line(self))
+                    .flatten();
                 chrome::render_frame(
                     f,
                     a.frame,
