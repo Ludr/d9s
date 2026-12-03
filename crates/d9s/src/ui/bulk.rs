@@ -1,9 +1,6 @@
 //! Bulk mode: one action on every project the compose filter shows, confirmed once, run a
 //! limited number at a time against the engine it was confirmed on.
 
-// Removed in the next step, when bulk actions start running.
-#![allow(dead_code)]
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::docker::actions::{Action, ComposeOp};
@@ -88,6 +85,7 @@ pub enum ItemState {
     Running,
     Done,
     Failed(String),
+    #[allow(dead_code)] // used from the next step (cancel and progress)
     Cancelled,
 }
 
@@ -165,6 +163,7 @@ impl Bulk {
     }
 
     /// Queued → Cancelled (running items finish normally); how many were cancelled.
+    #[allow(dead_code)] // used from the next step (cancel and progress)
     pub fn cancel(&mut self) -> usize {
         let mut n = 0;
         for it in &mut self.items {
@@ -195,6 +194,7 @@ impl Bulk {
         t
     }
 
+    #[allow(dead_code)] // used from the next step (cancel and progress)
     pub fn state_of(&self, name: &str) -> Option<&ItemState> {
         self.items
             .iter()

@@ -281,6 +281,29 @@ pub fn spawn_compose(
     });
 }
 
+/// Run `a` against `docker`, reporting into output panel `output`: one line, then done.
+pub fn spawn_action_to_output(
+    docker: Docker,
+    a: Action,
+    output: usize,
+    tx: UnboundedSender<AppMsg>,
+) {
+    tokio::spawn(async move {
+        let ctx = ActionCtx { docker };
+        let r = match run(&ctx, &a).await {
+            Ok(msg) => {
+                let _ = tx.send(AppMsg::Output(output, msg));
+                Ok(())
+            }
+            Err(e) => {
+                let _ = tx.send(AppMsg::Output(output, format!("{}: {e}", describe(&a))));
+                Err(e.to_string())
+            }
+        };
+        let _ = tx.send(AppMsg::OutputDone(output, r));
+    });
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionResult {
     Done(String),

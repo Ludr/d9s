@@ -113,6 +113,8 @@ pub struct EngineInfo {
     pub context: Option<String>,
     pub host: String,
     pub version: Option<String>,
+    /// The full endpoint (set by the main loop); bulk actions pin it when confirmed.
+    pub endpoint: Option<crate::docker::endpoint::Endpoint>,
 }
 
 /// What a detail screen shows.
@@ -162,6 +164,13 @@ pub enum Request {
     ListContexts,
     /// Fetch `/system/df` for the prune preview.
     LoadDiskUsage,
+    /// One project of a bulk action, against the engine it was confirmed on, reporting to
+    /// `outputs[output]` (its `OutputDone` says it finished).
+    BulkRun {
+        output: usize,
+        endpoint: crate::docker::endpoint::Endpoint,
+        work: crate::ui::bulk::Work,
+    },
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -278,6 +287,8 @@ pub struct App {
     pub bulk_mode: bool,
     /// The running or last bulk action (its ✗ marks stay until the next one).
     pub bulk: Option<crate::ui::bulk::Bulk>,
+    /// Latest output panel per project name (`o`).
+    pub last_output: HashMap<String, usize>,
 }
 
 impl App {
@@ -314,6 +325,7 @@ impl App {
             visible_running: Vec::new(),
             bulk_mode: false,
             bulk: None,
+            last_output: HashMap::new(),
         }
         .with_initial_requests()
     }
@@ -429,17 +441,15 @@ impl App {
     /// Run a Compose CLI command for `project`. Saved compose files (and the project folder)
     /// that no longer exist are left out, as `docker compose` run in the folder would do,
     /// instead of passing a `-f` that makes the whole command fail; each is noted in the output.
-    pub fn run_compose(&mut self, op: ComposeOp, mut project: Project) {
+    pub fn run_compose(&mut self, op: ComposeOp, project: Project) {
         let output = self.open_output(format!("compose {} {}", op.verb(), project.key.name));
-        let exists = self.file_exists;
-        let (kept, missing): (Vec<_>, Vec<_>) =
-            project.config_files.into_iter().partition(|f| exists(f));
-        project.config_files = kept;
-        for f in &missing {
-            self.outputs[output].push(format!("skipping missing compose file {}", f.display()));
+        self.last_output.insert(project.key.name.clone(), output);
+        if let Some(b) = self.bulk.as_mut() {
+            b.clear_mark(&project.key.name);
         }
-        if !project.working_dir.as_os_str().is_empty() && !exists(&project.working_dir) {
-            project.working_dir = Default::default();
+        let (project, notes) = self.prune_missing(project);
+        for n in notes {
+            self.outputs[output].push(n);
         }
         self.requests.push(Request::Compose {
             output,
@@ -448,15 +458,140 @@ impl App {
         });
     }
 
+    /// `project` without saved compose files (or folder) that no longer exist, and a note for
+    /// each file left out.
+    fn prune_missing(&self, mut project: Project) -> (Project, Vec<String>) {
+        let exists = self.file_exists;
+        let (kept, missing): (Vec<_>, Vec<_>) =
+            project.config_files.into_iter().partition(|f| exists(f));
+        project.config_files = kept;
+        let notes = missing
+            .iter()
+            .map(|f| format!("skipping missing compose file {}", f.display()))
+            .collect();
+        if !project.working_dir.as_os_str().is_empty() && !exists(&project.working_dir) {
+            project.working_dir = Default::default();
+        }
+        (project, notes)
+    }
+
+    /// Start a confirmed bulk action: forget at once, anything else queued under its limit
+    /// against the engine active now.
+    pub fn start_bulk(&mut self, plan: crate::ui::bulk::Plan, volumes: bool, rmi: bool) {
+        use crate::ui::bulk::{Bulk, Item, ItemState, Verb, Work};
+        let verb = plan.verb;
+        if verb == Verb::Forget {
+            let keys: Vec<_> = plan.projects.into_iter().map(|p| p.key).collect();
+            self.forget_projects(&keys);
+            self.bulk = None;
+            return;
+        }
+        let Some(endpoint) = self.engine.endpoint.clone() else {
+            return self.set_status("not connected to a Docker engine", true);
+        };
+        let items = plan
+            .projects
+            .into_iter()
+            .map(|p| {
+                let work = match verb {
+                    Verb::Down => Work::Compose(
+                        ComposeOp::Down(views::down_options(volumes, rmi)),
+                        p.clone(),
+                    ),
+                    Verb::Up => Work::Compose(ComposeOp::Up, p.clone()),
+                    Verb::Recreate => Work::Compose(ComposeOp::Recreate, p.clone()),
+                    Verb::Pull => Work::Compose(ComposeOp::Pull, p.clone()),
+                    Verb::Build => Work::Compose(ComposeOp::Build, p.clone()),
+                    Verb::Restart => Work::Api(crate::docker::actions::Action::ProjectRestart {
+                        name: p.key.name.clone(),
+                        ids: p.container_ids.clone(),
+                    }),
+                    Verb::StartStop => Work::Api(views::compose::start_or_stop(self, &p)),
+                    Verb::Forget => unreachable!("handled above"),
+                };
+                Item {
+                    name: p.key.name,
+                    work,
+                    state: ItemState::Queued,
+                    output: None,
+                }
+            })
+            .collect();
+        let limit = if verb.is_stop_class() {
+            self.config.bulk_limit_stop
+        } else {
+            self.config.bulk_limit_start
+        };
+        self.bulk = Some(Bulk {
+            verb,
+            endpoint: Some(endpoint),
+            items,
+            limit: limit.max(1),
+            totals_hidden: false,
+        });
+        self.pump_bulk();
+    }
+
+    /// Start whatever the running bulk action's limit allows.
+    pub fn pump_bulk(&mut self) {
+        use crate::ui::bulk::Work;
+        let Some(mut b) = self.bulk.take() else {
+            return;
+        };
+        if let Some(endpoint) = b.endpoint.clone() {
+            for i in b.start_next() {
+                let name = b.items[i].name.clone();
+                let (title, work, notes) = match b.items[i].work.clone() {
+                    Work::Compose(op, p) => {
+                        let (p, notes) = self.prune_missing(p);
+                        (
+                            format!("compose {} {name}", op.verb()),
+                            Work::Compose(op, p),
+                            notes,
+                        )
+                    }
+                    w @ Work::Api(_) => (format!("{} {name}", b.verb.word()), w, vec![]),
+                };
+                let output = self.new_output(title);
+                for n in notes {
+                    self.outputs[output].push(n);
+                }
+                b.items[i].output = Some(output);
+                self.last_output.insert(name, output);
+                self.requests.push(Request::BulkRun {
+                    output,
+                    endpoint: endpoint.clone(),
+                    work,
+                });
+            }
+        }
+        self.bulk = Some(b);
+    }
+
+    pub fn forget_projects(&mut self, keys: &[ProjectKey]) {
+        for k in keys {
+            self.remembered.forget(k);
+        }
+        self.remembered_dirty = true;
+        self.last_save = None;
+        self.maybe_save();
+        self.set_status(format!("forgot {} projects", keys.len()), false);
+    }
+
     /// Re-pull an image with the docker CLI and show its output.
     pub fn run_pull(&mut self, image: String) {
         let output = self.open_output(format!("pull {image}"));
         self.requests.push(Request::Pull { output, image });
     }
 
-    fn open_output(&mut self, title: String) -> usize {
-        let output = self.outputs.len();
+    /// A new output panel, not shown.
+    fn new_output(&mut self, title: String) -> usize {
         self.outputs.push(OutputPanel::new(title));
+        self.outputs.len() - 1
+    }
+
+    fn open_output(&mut self, title: String) -> usize {
+        let output = self.new_output(title);
         self.push(Screen::Output(output));
         self.text.follow = true;
         output
@@ -493,6 +628,7 @@ impl App {
             context,
             host,
             version: None,
+            endpoint: None,
         };
         let start = ViewKind::from_name(&self.config.default_view)
             .unwrap_or(ViewKind::Containers { project: None });
@@ -670,6 +806,26 @@ impl App {
                     p.push(line);
                     self.dirty = true;
                 }
+            }
+            AppMsg::OutputDone(i, r) if self.bulk.as_mut().is_some_and(|b| b.finish(i, &r)) => {
+                if let Some(p) = self.outputs.get_mut(i) {
+                    p.finish(&r);
+                }
+                self.pump_bulk();
+                if let Some(b) = self.bulk.as_ref().filter(|b| !b.is_running()) {
+                    let t = b.totals();
+                    let mut msg = format!(
+                        "bulk {}: {} done, {} failed",
+                        b.verb.word(),
+                        t.done,
+                        t.failed
+                    );
+                    if t.cancelled > 0 {
+                        msg.push_str(&format!(", {} cancelled", t.cancelled));
+                    }
+                    self.set_status(msg, t.failed > 0);
+                }
+                self.dirty = true;
             }
             AppMsg::OutputDone(i, r) => {
                 let viewing = self.screen() == &Screen::Output(i);
@@ -1366,6 +1522,7 @@ mod tests {
             context: Some("colima".into()),
             host: "unix:///c.sock".into(),
             version: Some("28.1".into()),
+            ..Default::default()
         };
         let text = crate::ui::testing::render_to_string(&mut a, 100, 10);
         assert!(
