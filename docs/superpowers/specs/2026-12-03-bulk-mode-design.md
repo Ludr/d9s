@@ -34,7 +34,7 @@ progress and failures visible in the normal compose list. Same for `u` afterward
 
 - A filter typo takes down projects the user didn't see. → Always confirm in bulk mode,
   `D` included, and show every name.
-- 60 parallel `docker compose up` runs overloading the engine or the machine.
+- An unbounded number of parallel runs (hundreds of projects started at once).
 - 40 output screens, or a progress screen the user has to leave the list for.
 
 ## Behaviour
@@ -96,8 +96,11 @@ for free and are included (my call).
 
 ### Running
 
-- At most 4 projects run at the same time; the rest wait in a queue in list order.
-  4 is a constant, not configurable for now.
+- At most 64 projects run at the same time, for every action; the rest wait in a queue in
+  list order. 64 is a constant, not configurable for now (user's decision).
+  Measured on the user's 96-core host with 40 throwaway projects: 40 parallel ups took
+  1.4 s, 40 parallel downs of containers that ignore SIGTERM 10.7 s (vs 104.6 s with 4 at
+  a time); the host showed no strain and nothing failed.
 - One failing project doesn't stop the others.
 - **Pinned to the engine** (user's decision): each project in the set runs against the
   engine (context or host) that was active when the user confirmed, even if the user
@@ -105,12 +108,12 @@ for free and are included (my call).
   the set and travels with every queued item.
 - **Cancel drains the queue** (user's decision): `ctrl+b` while a bulk action runs, or
   `esc` in the compose list, cancels it. Queued projects are not started and show
-  `· cancelled`; the ones already running (at most 4) finish normally, so none is left
+  `· cancelled`; the ones already running (at most 64) finish normally, so none is left
   half up or half down. Cancelled rows behave like `✗` rows: they stay marked until the
   next bulk action. Exact key placement is the builder's, as long as cancelling never
   kills a running compose command.
 - Quitting (`ctrl+c`, `:q`) while a bulk action runs asks first: "A bulk down is still
-  running (4 running, 30 queued). Quit anyway?" (Cancel focused). Quitting kills the
+  running (40 running, 20 queued). Quit anyway?" (Cancel focused). Quitting kills the
   running commands, as today.
 - Each project's compose command writes to its own output panel, as single actions do
   today, but bulk mode doesn't open those screens.
@@ -128,7 +131,7 @@ for free and are included (my call).
 - `✗` rows stay until the next bulk action starts (or the project is acted on singly),
   so failures don't vanish.
 - While a bulk action runs, the frame title shows totals after `BULK`:
-  `BULK down ✓ 31 ✗ 1 ▶ 4 · 4` (plus `cancelled N` once cancelled). After it finishes, the totals stay until the next bulk
+  `BULK down ✓ 31 ✗ 1 ▶ 8` (plus `cancelled N` once cancelled). After it finishes, the totals stay until the next bulk
   action or until bulk mode is turned off; failed rows keep their `✗` either way.
 - If bulk mode is off but a bulk action is still running, the per-row states and the
   totals still show (the border is blue again).
