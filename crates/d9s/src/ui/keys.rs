@@ -15,6 +15,7 @@ pub const GLOBAL: &[Hint] = &[
 
 /// Compose keys while bulk mode is on: actions apply to every filtered project.
 const COMPOSE_BULK: &[Hint] = &[
+    ("ctrl+b", "bulk off"),
     ("enter", "containers"),
     ("l", "logs"),
     ("o", "output"),
@@ -27,7 +28,6 @@ const COMPOSE_BULK: &[Hint] = &[
     ("r", "restart all"),
     ("x", "start/stop all"),
     ("ctrl+d", "forget all"),
-    ("ctrl+b", "bulk off"),
 ];
 
 /// Keys specific to a screen (global keys excluded).

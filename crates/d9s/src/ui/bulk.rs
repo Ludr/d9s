@@ -214,9 +214,16 @@ impl Bulk {
 /// The bulk action whose progress the compose list shows: only on the engine it runs against,
 /// so same-named projects elsewhere don't look busy.
 pub fn shown(app: &App) -> Option<&Bulk> {
+    let same = |a: &Endpoint, b: &Endpoint| a.context == b.context && a.host == b.host;
     app.bulk
         .as_ref()
-        .filter(|b| b.endpoint.is_some() && b.endpoint == app.engine.endpoint)
+        .filter(|b| matches!((&b.endpoint, &app.engine.endpoint), (Some(x), Some(y)) if same(x, y)))
+}
+
+/// A bulk action runs and its progress is on screen: `ctrl+b` cancels it.
+pub fn cancellable(app: &App) -> bool {
+    app.screen() == &crate::ui::app::Screen::List(ViewKind::Compose)
+        && shown(app).is_some_and(|b| b.is_running())
 }
 
 /// The STATUS cell for a project in the bulk action; `None` shows its normal status.

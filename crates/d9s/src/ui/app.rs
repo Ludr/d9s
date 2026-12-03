@@ -901,6 +901,7 @@ impl App {
         // ctrl+<letter> is never text: keep the prompt as it is
         if matches!(self.mode, Mode::Command(_) | Mode::Filter(_))
             && k.modifiers.contains(KeyModifiers::CONTROL)
+            && !k.modifiers.contains(KeyModifiers::ALT) // AltGr on Windows: real characters
             && matches!(k.code, KeyCode::Char(_))
         {
             return Effect::None;
@@ -1060,8 +1061,8 @@ impl App {
 
     fn key_normal(&mut self, k: KeyEvent) -> Effect {
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('b') {
-            if self.screen() == &Screen::List(ViewKind::Compose)
-                && let Some(b) = self.bulk.as_mut().filter(|b| b.is_running())
+            if crate::ui::bulk::cancellable(self)
+                && let Some(b) = self.bulk.as_mut()
             {
                 let n = b.cancel();
                 let word = b.verb.word();
@@ -1153,7 +1154,12 @@ impl App {
             chrome::render_prompt(f, a.prompt, *sigil, text, &shown);
         }
         let screen = self.screen().clone();
-        let hints = chrome::all_hints(&screen, self.bulk_mode);
+        let mut hints = chrome::all_hints(&screen, self.bulk_mode);
+        if crate::ui::bulk::cancellable(self) {
+            for h in hints.iter_mut().filter(|h| h.0 == "ctrl+b") {
+                h.1 = "cancel bulk";
+            }
+        }
         let info = self.header_info();
         if a.big {
             chrome::render_big_header(f, a.header, &info, &hints);
@@ -1394,6 +1400,19 @@ mod tests {
         a.handle_key(ctrl('b'));
         a.on_switched(Some("other".into()), "tcp://other:2375".into());
         assert!(!a.bulk_mode);
+    }
+
+    #[test]
+    fn altgr_characters_still_type_into_the_filter() {
+        // Windows reports AltGr+q (`@` on German layouts) as ctrl+alt+@
+        let mut a = app();
+        a.goto(ViewKind::Compose);
+        a.handle_key(key('/'));
+        a.handle_key(KeyEvent::new(
+            KeyCode::Char('@'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ));
+        assert_eq!(a.filter_of(&ViewKind::Compose), "@");
     }
 
     #[test]

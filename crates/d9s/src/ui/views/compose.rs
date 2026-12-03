@@ -765,6 +765,40 @@ mod tests {
     }
 
     #[test]
+    fn progress_shows_again_after_switching_back_to_the_engine() {
+        let mut a = bulk_down_with_limit(1);
+        // the same engine, reached again via :ctx (the endpoint now says where it came from)
+        let mut again = ep("tcp://a:2375");
+        again.source = crate::docker::endpoint::Source::ContextFlag;
+        a.engine.endpoint = Some(again);
+        a.goto(ViewKind::Compose);
+        let t = screen_text(&mut a);
+        assert!(t.contains("▶ down…"), "{t}");
+    }
+
+    #[test]
+    fn ctrl_b_hint_says_cancel_while_a_bulk_runs() {
+        let mut a = bulk_down_with_limit(1);
+        let t = screen_text(&mut a);
+        assert!(t.contains("cancel bulk"), "{t}");
+        assert!(!t.contains("bulk off"), "{t}");
+    }
+
+    #[test]
+    fn ctrl_b_on_another_engine_toggles_instead_of_cancelling_an_unseen_bulk() {
+        let mut a = bulk_down_with_limit(1);
+        a.engine.endpoint = Some(ep("tcp://b:2375"));
+        a.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert!(!a.bulk_mode, "toggled off");
+        assert!(a.bulk.as_ref().unwrap().is_running());
+        assert_eq!(
+            a.bulk.as_ref().unwrap().totals().queued,
+            2,
+            "nothing cancelled"
+        );
+    }
+
+    #[test]
     fn o_opens_the_projects_latest_output() {
         let mut a = bulk_down_with_limit(3);
         let r = runs(&a.take_requests());
