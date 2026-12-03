@@ -178,6 +178,8 @@ pub fn dialog_effect(app: &mut App, d: Dialog) -> Option<Effect> {
             crate::docker::actions::Action::RemoveVolume { name, force },
         )),
         DialogAction::Prune(_) => unreachable!("handled above"),
+        // started in a later step
+        DialogAction::Bulk(_) => None,
         DialogAction::ForgetProject(key) => {
             app.forget_project(&key);
             None

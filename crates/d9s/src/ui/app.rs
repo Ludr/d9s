@@ -276,6 +276,8 @@ pub struct App {
     pub visible_running: Vec<String>,
     /// Compose actions apply to every filtered project (`ctrl+b`).
     pub bulk_mode: bool,
+    /// The running or last bulk action (its ✗ marks stay until the next one).
+    pub bulk: Option<crate::ui::bulk::Bulk>,
 }
 
 impl App {
@@ -311,6 +313,7 @@ impl App {
             contexts: Vec::new(),
             visible_running: Vec::new(),
             bulk_mode: false,
+            bulk: None,
         }
         .with_initial_requests()
     }

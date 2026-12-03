@@ -73,7 +73,7 @@ pub fn spec(app: &App) -> ListSpec {
 }
 
 /// `Err(status message)` if the Compose CLI can't run.
-fn compose_ready(app: &App) -> Result<(), String> {
+pub fn compose_ready(app: &App) -> Result<(), String> {
     match &app.compose {
         ComposeAvail::Ready => Ok(()),
         ComposeAvail::Detecting => Err("still looking for docker compose…".into()),
@@ -89,6 +89,11 @@ fn first_file(p: &Project) -> String {
 }
 
 pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
+    if app.bulk_mode
+        && let Some(e) = crate::ui::bulk::on_key(app, k)
+    {
+        return Some(e);
+    }
     let name = app.selected_id()?;
     let p = app.project(&name)?;
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -272,6 +277,171 @@ mod tests {
         ]));
         a.goto(ViewKind::Compose);
         a
+    }
+
+    /// compose_app plus three down projects p-a, p-b, p-c, in bulk mode.
+    fn bulk_app() -> App {
+        let mut a = compose_app();
+        for n in ["p-a", "p-b", "p-c"] {
+            remember(&mut a, n, &format!("/home/me/{n}"));
+        }
+        a.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert!(a.bulk_mode);
+        a
+    }
+
+    fn filter(a: &mut App, f: &str) {
+        a.handle_key(key('/'));
+        for c in f.chars() {
+            a.handle_key(key(c));
+        }
+        a.handle_key(code(KeyCode::Enter));
+    }
+
+    fn open_dialog(a: &App) -> &crate::ui::app::Dialog {
+        match &a.mode {
+            Mode::Dialog(d) => d,
+            m => panic!("no dialog: {m:?} / {:?}", a.status),
+        }
+    }
+
+    fn plan_of(d: &crate::ui::app::Dialog) -> &crate::ui::bulk::Plan {
+        match &d.on_confirm {
+            crate::ui::app::DialogAction::Bulk(p) => p,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn bulk_d_lists_every_filtered_project_and_asks() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.take_requests();
+        a.handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT));
+        let d = open_dialog(&a);
+        assert_eq!(d.names, vec!["p-a", "p-b", "p-c"]);
+        assert_eq!(d.title, "Bulk down (3 projects)");
+        assert_eq!(d.body[0], "Down 3 projects matching /p-?");
+        assert!(d.checkboxes.is_empty(), "D has no flags");
+        assert!(a.take_requests().is_empty());
+    }
+
+    #[test]
+    fn bulk_small_d_offers_the_down_flags() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(key('d'));
+        assert_eq!(open_dialog(&a).checkboxes.len(), 2);
+        assert_eq!(open_dialog(&a).names.len(), 3);
+    }
+
+    #[test]
+    fn bulk_without_filter_says_all() {
+        let mut a = bulk_app();
+        a.handle_key(key('D'));
+        assert_eq!(open_dialog(&a).body[0], "Down all 6 projects?");
+    }
+
+    #[test]
+    fn bulk_up_skips_missing_compose_files() {
+        let mut a = bulk_app();
+        a.handle_key(key('u'));
+        let d = open_dialog(&a);
+        assert!(!d.names.contains(&"old".to_string()), "{:?}", d.names);
+        assert_eq!(d.names.len(), 5);
+        assert!(
+            d.body
+                .contains(&"1 skipped: compose file missing".to_string()),
+            "{:?}",
+            d.body
+        );
+    }
+
+    #[test]
+    fn bulk_forget_skips_projects_that_are_not_down() {
+        let mut a = bulk_app();
+        a.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        let d = open_dialog(&a);
+        assert!(!d.names.contains(&"shop".to_string()), "{:?}", d.names);
+        assert!(
+            d.body.contains(&"1 skipped: not down".to_string()),
+            "{:?}",
+            d.body
+        );
+    }
+
+    #[test]
+    fn bulk_dialog_opens_on_cancel() {
+        let mut a = bulk_app();
+        a.take_requests();
+        a.handle_key(key('D'));
+        a.handle_key(code(KeyCode::Enter));
+        assert_eq!(a.mode, Mode::Normal);
+        assert!(a.take_requests().is_empty());
+    }
+
+    #[test]
+    fn bulk_with_nothing_matching_only_says_so() {
+        let mut a = bulk_app();
+        filter(&mut a, "zzz");
+        a.handle_key(key('D'));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(a.status.as_ref().unwrap().text, "no projects match");
+    }
+
+    #[test]
+    fn bulk_restart_skips_projects_without_containers_and_may_skip_all() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(key('r'));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "nothing to restart: 3 skipped (no containers)"
+        );
+    }
+
+    #[test]
+    fn bulk_cli_keys_need_compose() {
+        let mut a = bulk_app();
+        a.compose = ComposeAvail::Unavailable("docker compose not found on PATH".into());
+        a.handle_key(key('D'));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(
+            a.status.as_ref().unwrap().text,
+            "docker compose not found on PATH"
+        );
+    }
+
+    #[test]
+    fn set_is_frozen_at_confirmation() {
+        let mut a = bulk_app();
+        filter(&mut a, "p-");
+        a.handle_key(key('D'));
+        // the list changes behind the dialog
+        a.filters.clear();
+        a.remembered.forget(&ProjectKey {
+            endpoint: EP.into(),
+            name: "p-a".into(),
+        });
+        let names: Vec<_> = plan_of(open_dialog(&a))
+            .projects
+            .iter()
+            .map(|p| p.key.name.clone())
+            .collect();
+        assert_eq!(names, vec!["p-a", "p-b", "p-c"]);
+    }
+
+    #[test]
+    fn enter_still_opens_containers_in_bulk_mode() {
+        let mut a = bulk_app();
+        select(&mut a, "shop");
+        a.handle_key(code(KeyCode::Enter));
+        assert!(matches!(
+            a.screen(),
+            Screen::List(ViewKind::Containers { .. })
+        ));
+        assert!(a.bulk_mode);
     }
 
     fn select(a: &mut App, name: &str) {
