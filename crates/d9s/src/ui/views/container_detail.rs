@@ -114,7 +114,7 @@ pub fn summarize(c: &ContainerInspectResponse) -> Summary {
     ports.sort();
     s.section("Ports", ports);
 
-    let env = cfg
+    let mut env: Vec<(String, String)> = cfg
         .env
         .clone()
         .unwrap_or_default()
@@ -124,6 +124,7 @@ pub fn summarize(c: &ContainerInspectResponse) -> Summary {
             None => kv(e, ""),
         })
         .collect();
+    env.sort_by(|a, b| a.0.cmp(&b.0));
     s.section("Environment", env);
 
     let mounts = c
@@ -227,6 +228,22 @@ mod tests {
         assert!(labels[0].0.starts_with("com.docker.compose."));
         assert!(labels[1].0.starts_with("com.docker.compose."));
         assert_eq!(labels.last().unwrap().0, "org.example.team");
+    }
+
+    #[test]
+    fn environment_sorted_by_key() {
+        let mut insp = fixture("inspect-web.json");
+        insp.config.as_mut().unwrap().env = Some(vec![
+            "ZED=1".into(),
+            "ALPHA=2".into(),
+            "MID".into(),
+            "BETA=3".into(),
+        ]);
+        let s = summarize(&insp);
+        let env = &s.sections.iter().find(|(t, _)| t == "Environment").unwrap().1;
+        let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["ALPHA", "BETA", "MID", "ZED"]);
+        assert_eq!(get(&s, "Environment", "ALPHA"), Some("2"));
     }
 
     #[test]
