@@ -135,16 +135,7 @@ impl Compose {
             .args(target.global_args())
             .arg(sub)
             .args(args);
-        // The docker CLI lets an inherited DOCKER_HOST win over DOCKER_CONTEXT, so the engine
-        // variable we set must be the only one the child sees.
-        for (k, v) in target.env() {
-            let other = if k == "DOCKER_CONTEXT" {
-                "DOCKER_HOST"
-            } else {
-                "DOCKER_CONTEXT"
-            };
-            cmd.env_remove(other).env(k, v);
-        }
+        target.apply_env(&mut cmd);
         cmd.stdin(Stdio::null());
         cmd
     }

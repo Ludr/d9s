@@ -105,6 +105,22 @@ impl Target {
             None => vec![],
         }
     }
+
+    /// Point any `docker` command at this target's engine: set its variable from [`env`] and
+    /// remove the other one, so an inherited `DOCKER_HOST` can't override `DOCKER_CONTEXT`.
+    /// Leaves the command's environment alone when no engine is set.
+    ///
+    /// [`env`]: Target::env
+    pub fn apply_env(&self, cmd: &mut tokio::process::Command) {
+        for (k, v) in self.env() {
+            let other = if k == "DOCKER_CONTEXT" {
+                "DOCKER_HOST"
+            } else {
+                "DOCKER_CONTEXT"
+            };
+            cmd.env_remove(other).env(k, v);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,5 +176,45 @@ mod tests {
     fn path_with_spaces_is_one_arg() {
         let t = Target::new().file("/my proj/compose.yaml");
         assert_eq!(t.global_args(), s(&["-f", "/my proj/compose.yaml"]));
+    }
+
+    fn envs(c: &tokio::process::Command) -> Vec<(String, Option<String>)> {
+        let mut v: Vec<_> = c
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn apply_env_sets_one_engine_variable_and_removes_the_other() {
+        let mut c = tokio::process::Command::new("docker");
+        Target::new().docker_context("colima").apply_env(&mut c);
+        assert_eq!(
+            envs(&c),
+            [
+                ("DOCKER_CONTEXT".into(), Some("colima".into())),
+                ("DOCKER_HOST".into(), None)
+            ]
+        );
+        let mut c = tokio::process::Command::new("docker");
+        Target::new().docker_host("tcp://h:2376").apply_env(&mut c);
+        assert_eq!(
+            envs(&c),
+            [
+                ("DOCKER_CONTEXT".into(), None),
+                ("DOCKER_HOST".into(), Some("tcp://h:2376".into()))
+            ]
+        );
+        let mut c = tokio::process::Command::new("docker");
+        Target::new().apply_env(&mut c);
+        assert!(envs(&c).is_empty());
     }
 }

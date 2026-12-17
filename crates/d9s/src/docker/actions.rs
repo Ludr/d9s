@@ -6,7 +6,9 @@ use bollard::query_parameters::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use d9s_compose::{BuildOptions, Compose, DownOptions, PullOptions, Target, UpOptions};
+use d9s_compose::{
+    BuildOptions, Compose, DownOptions, PullOptions, RunningCommand, Target, UpOptions,
+};
 
 use crate::docker::endpoint::Endpoint;
 use crate::store::compose::Project;
@@ -148,49 +150,42 @@ impl ComposeOp {
     }
 }
 
-/// The project's `-p/-f/--project-directory` plus the engine: the context name when the
-/// endpoint came from one, else its host.
-pub fn compose_target(p: &Project, ep: &Endpoint) -> Target {
-    let t = p.target();
+/// `target` aimed at the endpoint's engine: the context name when the endpoint came from one,
+/// else its host.
+fn with_engine(target: Target, ep: &Endpoint) -> Target {
     match &ep.context {
-        Some(c) => t.docker_context(c),
-        None => t.docker_host(&ep.host),
+        Some(c) => target.docker_context(c),
+        None => target.docker_host(&ep.host),
     }
 }
 
-/// `docker pull <image>` against the endpoint: `DOCKER_CONTEXT` if it came from a context,
-/// else `DOCKER_HOST`; the other variable is removed so the user's shell env can't override.
+/// The project's `-p/-f/--project-directory` plus the endpoint's engine.
+pub fn compose_target(p: &Project, ep: &Endpoint) -> Target {
+    with_engine(p.target(), ep)
+}
+
+/// `docker pull <image>` against the endpoint, with the engine selected the same way as for
+/// Compose (see [`Target::apply_env`]).
 pub fn pull_command(image: &str, ep: &Endpoint) -> tokio::process::Command {
     let mut c = tokio::process::Command::new("docker");
-    c.args(["pull", image]);
-    match &ep.context {
-        Some(ctx) => {
-            c.env("DOCKER_CONTEXT", ctx).env_remove("DOCKER_HOST");
-        }
-        None => {
-            c.env("DOCKER_HOST", &ep.host).env_remove("DOCKER_CONTEXT");
-        }
-    }
-    c.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+    c.args(["pull", image]).stdin(std::process::Stdio::null());
+    with_engine(Target::new(), ep).apply_env(&mut c);
     c
 }
 
 /// Run `docker pull`, streaming stdout and stderr lines into `outputs[output]`.
 pub fn spawn_pull(image: String, ep: &Endpoint, output: usize, tx: UnboundedSender<AppMsg>) {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    let mut cmd = pull_command(&image, ep);
+    let cmd = pull_command(&image, ep);
     tokio::spawn(async move {
-        let _ = tx.send(AppMsg::Output(output, format!("$ docker pull {image}")));
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let msg = if e.kind() == std::io::ErrorKind::NotFound {
+        let command = format!("docker pull {image}");
+        let _ = tx.send(AppMsg::Output(output, format!("$ {command}")));
+        let mut rc = match RunningCommand::spawn(cmd, command) {
+            Ok(rc) => rc,
+            Err(d9s_compose::Error::Spawn { source, .. }) => {
+                let msg = if source.kind() == std::io::ErrorKind::NotFound {
                     "docker CLI not found on PATH".to_string()
                 } else {
-                    format!("docker pull: {e}")
+                    format!("docker pull: {source}")
                 };
                 let _ = tx.send(AppMsg::Status {
                     text: msg.clone(),
@@ -199,29 +194,29 @@ pub fn spawn_pull(image: String, ep: &Endpoint, output: usize, tx: UnboundedSend
                 let _ = tx.send(AppMsg::OutputDone(output, Err(msg)));
                 return;
             }
-        };
-        let mut out = BufReader::new(child.stdout.take().expect("piped")).lines();
-        let mut err = BufReader::new(child.stderr.take().expect("piped")).lines();
-        let (mut out_open, mut err_open) = (true, true);
-        while out_open || err_open {
-            tokio::select! {
-                l = out.next_line(), if out_open => match l {
-                    Ok(Some(l)) => { let _ = tx.send(AppMsg::Output(output, l)); }
-                    _ => out_open = false,
-                },
-                l = err.next_line(), if err_open => match l {
-                    Ok(Some(l)) => { let _ = tx.send(AppMsg::Output(output, l)); }
-                    _ => err_open = false,
-                },
+            Err(e) => {
+                let _ = tx.send(AppMsg::OutputDone(output, Err(e.to_string())));
+                return;
             }
-        }
-        let r = match child.wait().await {
-            Ok(s) if s.success() => Ok(()),
-            Ok(s) => Err(exit_msg(s.code())),
-            Err(e) => Err(e.to_string()),
         };
-        let _ = tx.send(AppMsg::OutputDone(output, r));
+        stream_to_output(&mut rc, output, &tx).await;
+        let _ = tx.send(AppMsg::OutputDone(output, finish(rc).await));
     });
+}
+
+/// Forward every line of `rc` to output panel `output`.
+async fn stream_to_output(rc: &mut RunningCommand, output: usize, tx: &UnboundedSender<AppMsg>) {
+    while let Some(l) = rc.next_line().await {
+        let _ = tx.send(AppMsg::Output(output, l.text));
+    }
+}
+
+/// Wait for `rc`, describing a failure as its exit code (or killed).
+async fn finish(rc: RunningCommand) -> Result<(), String> {
+    rc.wait().await.map(|_| ()).map_err(|e| match e {
+        d9s_compose::Error::Failed { code, .. } => exit_msg(code),
+        other => other.to_string(),
+    })
 }
 
 /// Run a Compose command, streaming its lines as `AppMsg::Output(output, _)`.
@@ -247,13 +242,8 @@ pub async fn run_compose(
     };
     let mut rc = rc.map_err(|e| e.to_string())?;
     let _ = tx.send(AppMsg::Output(output, format!("$ {}", rc.command_line())));
-    while let Some(l) = rc.next_line().await {
-        let _ = tx.send(AppMsg::Output(output, l.text));
-    }
-    rc.wait().await.map(|_| ()).map_err(|e| match e {
-        d9s_compose::Error::Failed { code, .. } => exit_msg(code),
-        other => other.to_string(),
-    })
+    stream_to_output(&mut rc, output, tx).await;
+    finish(rc).await
 }
 
 /// How a finished child process ended, for the output panel: its exit code, or killed.

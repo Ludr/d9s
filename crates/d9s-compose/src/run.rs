@@ -86,6 +86,42 @@ impl RunningCommand {
     pub fn command_line(&self) -> &str {
         &self.command
     }
+
+    /// Start any command with its stdout and stderr streamed line by line, like the Compose
+    /// commands. `command` is the line shown in messages and errors. The child is killed when
+    /// the returned value is dropped.
+    pub fn spawn(mut cmd: tokio::process::Command, command: String) -> Result<Self, Error> {
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|source| Error::Spawn {
+            command: command.clone(),
+            source,
+        })?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let tail = Arc::new(Mutex::new(VecDeque::with_capacity(TAIL_LINES)));
+        let readers = vec![
+            spawn_reader(
+                child.stdout.take().expect("piped"),
+                Stream::Stdout,
+                tx.clone(),
+                None,
+            ),
+            spawn_reader(
+                child.stderr.take().expect("piped"),
+                Stream::Stderr,
+                tx,
+                Some(tail.clone()),
+            ),
+        ];
+        Ok(Self {
+            child,
+            rx,
+            readers,
+            tail,
+            command,
+        })
+    }
 }
 
 /// Options for `up`.
@@ -227,37 +263,7 @@ impl Compose {
             pre.extend(["--progress".into(), "plain".into()]);
         }
         let command = self.display(t, &pre, sub, &args);
-        let mut cmd = self.command(t, &pre, sub, &args);
-        cmd.stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|source| Error::Spawn {
-            command: command.clone(),
-            source,
-        })?;
-        let (tx, rx) = mpsc::unbounded_channel();
-        let tail = Arc::new(Mutex::new(VecDeque::with_capacity(TAIL_LINES)));
-        let readers = vec![
-            spawn_reader(
-                child.stdout.take().expect("piped"),
-                Stream::Stdout,
-                tx.clone(),
-                None,
-            ),
-            spawn_reader(
-                child.stderr.take().expect("piped"),
-                Stream::Stderr,
-                tx,
-                Some(tail.clone()),
-            ),
-        ];
-        Ok(RunningCommand {
-            child,
-            rx,
-            readers,
-            tail,
-            command,
-        })
+        RunningCommand::spawn(self.command(t, &pre, sub, &args), command)
     }
 }
 
