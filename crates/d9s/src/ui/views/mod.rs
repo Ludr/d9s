@@ -3,6 +3,7 @@ pub mod container_detail;
 pub mod containers;
 pub mod contexts;
 pub mod dialog;
+pub mod events;
 pub mod help;
 pub mod images;
 pub mod logs;
