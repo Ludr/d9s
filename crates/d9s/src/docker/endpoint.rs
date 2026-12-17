@@ -26,6 +26,7 @@ impl ResolveInput {
             "DOCKER_HOST",
             "DOCKER_CONTEXT",
             "DOCKER_CONFIG",
+            "DOCKER_TLS",
             "DOCKER_TLS_VERIFY",
             "DOCKER_CERT_PATH",
         ];
@@ -187,8 +188,11 @@ fn read_meta(path: &Path) -> Option<Meta> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+/// Like the docker CLI: `DOCKER_TLS_VERIFY` means verified TLS, `DOCKER_TLS` alone means TLS
+/// without verification. Either way the connection is TLS, never plaintext.
 fn host_endpoint(input: &ResolveInput, host: &str, source: Source) -> Endpoint {
-    let tls = input.var("DOCKER_TLS_VERIFY").map(|_| {
+    let verify = input.var("DOCKER_TLS_VERIFY").is_some();
+    let tls = (verify || input.var("DOCKER_TLS").is_some()).then(|| {
         let dir = input
             .var("DOCKER_CERT_PATH")
             .map(PathBuf::from)
@@ -198,8 +202,8 @@ fn host_endpoint(input: &ResolveInput, host: &str, source: Source) -> Endpoint {
     Endpoint {
         context: None,
         host: host.to_string(),
+        skip_tls_verify: tls.is_some() && !verify,
         tls,
-        skip_tls_verify: false,
         source,
     }
 }
@@ -237,13 +241,15 @@ fn context_endpoint(
         .get("docker")
         .ok_or_else(|| ResolveError::UnknownContext(name.to_string()))?;
     let tls_dir = dir.join("contexts/tls").join(&h).join("docker");
+    let files = TlsFiles::in_dir(&tls_dir);
+    // Like the docker CLI: any TLS material, or SkipTLSVerify, makes this a TLS context.
+    let has_material = [&files.ca, &files.cert, &files.key]
+        .iter()
+        .any(|f| f.exists());
     Ok(Endpoint {
         context: Some(name.to_string()),
         host: ep.host.clone().unwrap_or_else(|| PLATFORM_DEFAULT.into()),
-        tls: tls_dir
-            .join("ca.pem")
-            .exists()
-            .then(|| TlsFiles::in_dir(&tls_dir)),
+        tls: (has_material || ep.skip_tls_verify).then_some(files),
         skip_tls_verify: ep.skip_tls_verify,
         source,
     })
@@ -485,6 +491,88 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(e.tls.unwrap().ca, std::path::PathBuf::from("/certs/ca.pem"));
+    }
+
+    /// A `tcp://` context with the given TLS files and `SkipTLSVerify` flag, resolved by name.
+    fn tls_ctx(files: &[&str], skip: bool) -> Endpoint {
+        let h = home(None);
+        let docker = h.path().join(".docker");
+        let hash = context_hash("tlsctx");
+        let meta = docker.join("contexts/meta").join(&hash);
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(
+            meta.join("meta.json"),
+            format!(r#"{{"Name":"tlsctx","Endpoints":{{"docker":{{"Host":"tcp://10.0.0.9:2376","SkipTLSVerify":{skip}}}}}}}"#),
+        )
+        .unwrap();
+        if !files.is_empty() {
+            let t = docker.join("contexts/tls").join(&hash).join("docker");
+            std::fs::create_dir_all(&t).unwrap();
+            for f in files {
+                std::fs::write(t.join(f), "x").unwrap();
+            }
+        }
+        resolve_named(&input(&h, &[]), "tlsctx").unwrap()
+    }
+
+    /// Like the docker CLI, any TLS material makes the context a TLS context, not only ca.pem.
+    #[test]
+    fn context_with_client_cert_but_no_ca_is_tls() {
+        let e = tls_ctx(&["cert.pem", "key.pem"], false);
+        assert!(
+            e.tls.is_some(),
+            "TLS material must not resolve to plaintext"
+        );
+        assert!(!e.skip_tls_verify);
+    }
+
+    #[test]
+    fn context_with_skip_tls_verify_and_no_files_is_tls() {
+        let e = tls_ctx(&[], true);
+        assert!(
+            e.tls.is_some(),
+            "SkipTLSVerify must not resolve to plaintext"
+        );
+        assert!(e.skip_tls_verify);
+    }
+
+    #[test]
+    fn context_without_tls_material_is_plain() {
+        let e = tls_ctx(&[], false);
+        assert_eq!(e.tls, None);
+    }
+
+    /// `DOCKER_TLS` means TLS without verification in the docker CLI.
+    #[test]
+    fn docker_tls_env_enables_tls_without_verify() {
+        let h = home(None);
+        let e = resolve(&input(
+            &h,
+            &[
+                ("DOCKER_HOST", "tcp://h:2376"),
+                ("DOCKER_TLS", "1"),
+                ("DOCKER_CERT_PATH", "/certs"),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(e.tls.unwrap().ca, std::path::PathBuf::from("/certs/ca.pem"));
+        assert!(e.skip_tls_verify);
+    }
+
+    #[test]
+    fn docker_tls_verify_wins_over_docker_tls() {
+        let h = home(None);
+        let e = resolve(&input(
+            &h,
+            &[
+                ("DOCKER_HOST", "tcp://h:2376"),
+                ("DOCKER_TLS", "1"),
+                ("DOCKER_TLS_VERIFY", "1"),
+            ],
+        ))
+        .unwrap();
+        assert!(e.tls.is_some());
+        assert!(!e.skip_tls_verify);
     }
 
     #[test]
