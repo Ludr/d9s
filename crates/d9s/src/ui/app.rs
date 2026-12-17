@@ -220,6 +220,11 @@ pub enum AppMsg {
     Contexts(Result<Vec<crate::docker::endpoint::ContextInfo>, String>),
     /// Disk usage for `:prune` (`None`: sizes unavailable).
     DiskUsage(Option<crate::docker::df::DiskUsage>),
+    /// An event of the open container page's stream (generation, event or stream error).
+    ContainerEvent(
+        u64,
+        Result<crate::ui::views::events::ContainerEvent, String>,
+    ),
 }
 
 /// `first` plus whatever else is already queued, up to `max` messages, so a flood of log lines
@@ -789,6 +794,7 @@ impl App {
                 }
             }
             AppMsg::Log(g, l) => self.on_log(g, l),
+            AppMsg::ContainerEvent(..) => {}
             AppMsg::ShellPicked { shell: Err(e), .. } => self.set_status(e, true),
             AppMsg::ShellPicked { shell: Ok(_), .. } => {}
             AppMsg::ComposeDetected(r) => {

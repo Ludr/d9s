@@ -3,6 +3,7 @@ pub mod api;
 pub mod connect;
 pub mod df;
 pub mod endpoint;
+pub mod events;
 pub mod inspect;
 pub mod logs;
 pub mod shell;
