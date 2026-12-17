@@ -34,7 +34,7 @@ pub fn spec(app: &App) -> ListSpec {
                     c.host.clone(),
                     c.unsupported_reason.clone().unwrap_or_default(),
                 ],
-                style: if !c.supported {
+                style: if !c.supported() {
                     Style::new().fg(Color::DarkGray)
                 } else if current {
                     Style::new().fg(Color::Cyan).bold()
@@ -67,10 +67,7 @@ pub fn on_key(app: &mut App, k: KeyEvent) -> Option<Effect> {
     }
     let name = app.selected_id()?;
     let c = app.contexts.iter().find(|c| c.name == name)?.clone();
-    if !c.supported {
-        let why = c
-            .unsupported_reason
-            .unwrap_or_else(|| "not supported".into());
+    if let Some(why) = c.unsupported_reason {
         app.set_status(format!("{name}: {why}"), true);
         return Some(Effect::None);
     }
@@ -96,7 +93,6 @@ mod tests {
     use std::path::Path;
 
     fn ctx(name: &str, host: &str, current: bool) -> ContextInfo {
-        let ssh = host.starts_with("ssh://");
         ContextInfo {
             name: name.into(),
             host: host.into(),
@@ -106,9 +102,7 @@ mod tests {
                 String::new()
             },
             current,
-            supported: !ssh,
-            unsupported_reason: ssh
-                .then(|| "ssh contexts are not supported in this version".into()),
+            unsupported_reason: crate::docker::endpoint::unsupported_reason(host),
         }
     }
 

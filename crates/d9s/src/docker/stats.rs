@@ -71,7 +71,7 @@ pub struct StatsManager {
     /// The last requested set, to make repeated calls no-ops.
     last: Vec<String>,
     /// Streams that ended on their own are restarted no sooner than this.
-    pub(crate) retry_after: HashMap<String, tokio::time::Instant>,
+    retry_after: HashMap<String, tokio::time::Instant>,
 }
 
 impl StatsManager {
@@ -130,12 +130,14 @@ impl StatsManager {
         }
     }
 
+    #[cfg(test)]
     pub fn active(&self) -> Vec<String> {
         let mut v: Vec<String> = self.streams.keys().cloned().collect();
         v.sort();
         v
     }
 
+    #[cfg(test)]
     pub fn token(&self, id: &str) -> Option<CancellationToken> {
         self.streams.get(id).cloned()
     }

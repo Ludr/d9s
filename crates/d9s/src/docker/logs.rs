@@ -122,21 +122,17 @@ impl LineSplitter {
 
 /// Split Docker's RFC3339 timestamp prefix from the text.
 pub fn parse_line(raw: &str, prefix: Option<String>, stderr: bool) -> LogLine {
-    match raw.split_once(' ') {
+    let (ts, text) = match raw.split_once(' ') {
         Some((ts, text)) if ts.len() >= 20 && ts.as_bytes()[4] == b'-' && ts.ends_with('Z') => {
-            LogLine {
-                prefix,
-                stderr,
-                ts: Some(ts.to_string()),
-                text: text.to_string(),
-            }
+            (Some(ts.to_string()), text)
         }
-        _ => LogLine {
-            prefix,
-            stderr,
-            ts: None,
-            text: raw.to_string(),
-        },
+        _ => (None, raw),
+    };
+    LogLine {
+        prefix,
+        stderr,
+        ts,
+        text: text.to_string(),
     }
 }
 

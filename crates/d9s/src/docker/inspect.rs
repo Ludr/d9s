@@ -4,13 +4,14 @@ use std::collections::HashMap;
 
 use bollard::Docker;
 use bollard::errors::Error as BErr;
-use bollard::query_parameters::{
-    InspectContainerOptions, InspectNetworkOptions, ListContainersOptionsBuilder,
-};
+use bollard::query_parameters::{InspectContainerOptions, InspectNetworkOptions};
+
+use super::api::BollardApi;
 
 use crate::ui::app::{DetailKey, DetailResult};
 use crate::ui::views::container_detail::{Summary, summarize};
 use crate::ui::views::containers::{human_bytes, humanize_age};
+use crate::ui::views::images::short_id;
 
 fn not_found(e: &BErr) -> bool {
     matches!(
@@ -28,16 +29,13 @@ fn pretty<T: serde::Serialize>(v: &T) -> String {
 
 pub async fn load(docker: &Docker, key: &DetailKey) -> DetailResult {
     let r = match key {
-        DetailKey::Container(id) => match docker
+        DetailKey::Container(id) => docker
             .inspect_container(id, None::<InspectContainerOptions>)
             .await
-        {
-            Ok(c) => Ok(DetailResult::Loaded {
+            .map(|c| DetailResult::Loaded {
                 summary: summarize(&c),
                 raw: pretty(&c),
             }),
-            Err(e) => Err(e),
-        },
         DetailKey::Image(id) => image(docker, id).await,
         DetailKey::Volume(name) => volume(docker, name).await,
         DetailKey::Network(id) => network(docker, id).await,
@@ -49,47 +47,30 @@ pub async fn load(docker: &Docker, key: &DetailKey) -> DetailResult {
     }
 }
 
+/// (name, state) of the containers matching one list filter; empty if the list fails.
 async fn users(docker: &Docker, filter: &str, value: &str) -> Vec<(String, String)> {
-    let f = HashMap::from([(filter, vec![value])]);
-    let opts = ListContainersOptionsBuilder::new()
-        .all(true)
-        .filters(&f)
-        .build();
-    docker
-        .list_containers(Some(opts))
+    BollardApi(docker.clone())
+        .containers(HashMap::from([(filter, vec![value])]))
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|c| {
-            let name = c
-                .names
-                .and_then(|n| n.into_iter().next())
-                .unwrap_or_default();
-            (
-                name.trim_start_matches('/').to_string(),
-                c.state.map(|s| s.to_string()).unwrap_or_default(),
-            )
-        })
+        .map(|c| (c.name, c.state))
         .collect()
 }
 
 async fn image(docker: &Docker, id: &str) -> Result<DetailResult, BErr> {
-    let i = docker.inspect_image(id).await?;
-    let hist = docker.image_history(id).await.unwrap_or_default();
+    let (i, hist, used_by) = tokio::join!(
+        docker.inspect_image(id),
+        docker.image_history(id),
+        users(docker, "ancestor", id)
+    );
+    let (i, hist) = (i?, hist.unwrap_or_default());
     let mut s = Summary::default();
     let now = crate::ui::app::unix_now();
     s.section(
         "General",
         vec![
-            (
-                "id".into(),
-                i.id.clone()
-                    .unwrap_or_default()
-                    .trim_start_matches("sha256:")
-                    .chars()
-                    .take(12)
-                    .collect(),
-            ),
+            ("id".into(), short_id(i.id.as_deref().unwrap_or_default())),
             (
                 "tags".into(),
                 i.repo_tags.clone().unwrap_or_default().join(", "),
@@ -129,7 +110,7 @@ async fn image(docker: &Docker, id: &str) -> Result<DetailResult, BErr> {
             })
             .collect(),
     );
-    s.section("Used by", users(docker, "ancestor", id).await);
+    s.section("Used by", used_by);
     Ok(DetailResult::Loaded {
         summary: s,
         raw: pretty(&i),
@@ -137,7 +118,8 @@ async fn image(docker: &Docker, id: &str) -> Result<DetailResult, BErr> {
 }
 
 async fn volume(docker: &Docker, name: &str) -> Result<DetailResult, BErr> {
-    let v = docker.inspect_volume(name).await?;
+    let (v, used_by) = tokio::join!(docker.inspect_volume(name), users(docker, "volume", name));
+    let v = v?;
     let mut s = Summary::default();
     s.section(
         "General",
@@ -151,7 +133,7 @@ async fn volume(docker: &Docker, name: &str) -> Result<DetailResult, BErr> {
     let mut labels: Vec<(String, String)> = v.labels.clone().into_iter().collect();
     labels.sort();
     s.section("Labels", labels);
-    s.section("Used by", users(docker, "volume", name).await);
+    s.section("Used by", used_by);
     Ok(DetailResult::Loaded {
         summary: s,
         raw: pretty(&v),
@@ -190,13 +172,12 @@ async fn network(docker: &Docker, id: &str) -> Result<DetailResult, BErr> {
     );
     let mut conns: Vec<(String, String)> = n
         .containers
-        .clone()
-        .unwrap_or_default()
-        .into_values()
+        .iter()
+        .flat_map(|m| m.values())
         .map(|c| {
             (
-                c.name.unwrap_or_default(),
-                c.ipv4_address.unwrap_or_default(),
+                c.name.clone().unwrap_or_default(),
+                c.ipv4_address.clone().unwrap_or_default(),
             )
         })
         .collect();

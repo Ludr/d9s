@@ -12,7 +12,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::config::{Config, LINUX_SHELLS};
 
-pub const WINDOWS_SHELLS: [&str; 3] = ["pwsh", "powershell", "cmd"];
+const WINDOWS_SHELLS: [&str; 3] = ["pwsh", "powershell", "cmd"];
 
 pub fn candidates(cfg: &Config, windows: bool) -> Vec<String> {
     if windows {
@@ -127,8 +127,7 @@ pub async fn run_interactive(docker: &Docker, container: &str, shell: &str) -> a
     };
     resize(w, h).await;
 
-    let (stdin_rx, stop) = stdin::spawn_reader();
-    let mut stdin_rx = stdin_rx;
+    let (mut stdin_rx, stop) = stdin::spawn_reader();
     #[cfg(unix)]
     let mut winch = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
     let mut stdout = std::io::stdout();

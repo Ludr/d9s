@@ -38,7 +38,6 @@ pub struct DfVolume {
 pub struct DfVolumeUsage {
     /// -1 when unknown.
     pub size: i64,
-    pub ref_count: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

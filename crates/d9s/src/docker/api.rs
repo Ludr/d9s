@@ -28,7 +28,10 @@ pub trait DockerApi: Clone + Send + Sync + 'static {
 pub struct BollardApi(pub Docker);
 
 impl BollardApi {
-    async fn containers(&self, filters: HashMap<&str, Vec<&str>>) -> Result<Vec<ContainerRow>> {
+    pub(crate) async fn containers(
+        &self,
+        filters: HashMap<&str, Vec<&str>>,
+    ) -> Result<Vec<ContainerRow>> {
         let opts = ListContainersOptionsBuilder::new()
             .all(true)
             .filters(&filters)

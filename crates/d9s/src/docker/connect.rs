@@ -22,10 +22,8 @@ pub fn connect(ep: &Endpoint) -> Result<Docker, ConnectError> {
         host: host.to_string(),
         source,
     };
-    if host.starts_with("ssh://") {
-        return Err(ConnectError::Unsupported(
-            "ssh contexts are not supported in this version".into(),
-        ));
+    if let Some(why) = super::endpoint::unsupported_reason(host) {
+        return Err(ConnectError::Unsupported(why));
     }
     if host.starts_with("unix://") {
         #[cfg(unix)]

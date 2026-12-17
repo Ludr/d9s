@@ -11,6 +11,7 @@ use d9s_compose::{BuildOptions, Compose, DownOptions, PullOptions, Target, UpOpt
 use crate::docker::endpoint::Endpoint;
 use crate::store::compose::Project;
 use crate::ui::app::AppMsg;
+use crate::ui::views::images::short_id;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -216,10 +217,7 @@ pub fn spawn_pull(image: String, ep: &Endpoint, output: usize, tx: UnboundedSend
         }
         let r = match child.wait().await {
             Ok(s) if s.success() => Ok(()),
-            Ok(s) => Err(s
-                .code()
-                .map(|c| format!("exit code {c}"))
-                .unwrap_or_else(|| "killed".into())),
+            Ok(s) => Err(exit_msg(s.code())),
             Err(e) => Err(e.to_string()),
         };
         let _ = tx.send(AppMsg::OutputDone(output, r));
@@ -235,18 +233,11 @@ pub async fn run_compose(
     tx: &UnboundedSender<AppMsg>,
 ) -> Result<(), String> {
     let rc = match op {
-        ComposeOp::Up => compose.up(
+        ComposeOp::Up | ComposeOp::Recreate => compose.up(
             target,
             &UpOptions {
                 detach: true,
-                ..Default::default()
-            },
-        ),
-        ComposeOp::Recreate => compose.up(
-            target,
-            &UpOptions {
-                detach: true,
-                force_recreate: true,
+                force_recreate: matches!(op, ComposeOp::Recreate),
                 ..Default::default()
             },
         ),
@@ -260,12 +251,14 @@ pub async fn run_compose(
         let _ = tx.send(AppMsg::Output(output, l.text));
     }
     rc.wait().await.map(|_| ()).map_err(|e| match e {
-        d9s_compose::Error::Failed { code, .. } => match code {
-            Some(c) => format!("exit code {c}"),
-            None => "killed".to_string(),
-        },
+        d9s_compose::Error::Failed { code, .. } => exit_msg(code),
         other => other.to_string(),
     })
+}
+
+/// How a finished child process ended, for the output panel: its exit code, or killed.
+fn exit_msg(code: Option<i32>) -> String {
+    code.map_or_else(|| "killed".into(), |c| format!("exit code {c}"))
 }
 
 pub fn spawn_compose(
@@ -329,10 +322,10 @@ pub fn spawn_action(ctx: &ActionCtx, a: Action, tx: UnboundedSender<AppMsg>) {
 
 fn describe(a: &Action) -> String {
     match a {
-        Action::Restart(id) => format!("restart {}", short(id)),
-        Action::StartStop(id) => format!("start/stop {}", short(id)),
-        Action::PauseToggle(id) => format!("pause/unpause {}", short(id)),
-        Action::RemoveContainer { id, .. } => format!("delete {}", short(id)),
+        Action::Restart(id) => format!("restart {}", short_id(id)),
+        Action::StartStop(id) => format!("start/stop {}", short_id(id)),
+        Action::PauseToggle(id) => format!("pause/unpause {}", short_id(id)),
+        Action::RemoveContainer { id, .. } => format!("delete {}", short_id(id)),
         Action::ProjectRestart { name, .. } => format!("restart {name}"),
         Action::RemoveImage { reference, .. } => format!("delete image {reference}"),
         Action::RemoveVolume { name, .. } => format!("delete volume {name}"),
@@ -341,10 +334,6 @@ fn describe(a: &Action) -> String {
         Action::ProjectStart { name, .. } => format!("start {name}"),
         Action::ProjectStop { name, .. } => format!("stop {name}"),
     }
-}
-
-fn short(id: &str) -> &str {
-    &id[..id.len().min(12)]
 }
 
 async fn container_state(d: &Docker, id: &str) -> anyhow::Result<(String, String)> {
@@ -400,7 +389,7 @@ async fn run(ctx: &ActionCtx, a: &Action) -> anyhow::Result<String> {
             let name = container_state(d, id)
                 .await
                 .map(|s| s.0)
-                .unwrap_or_else(|_| short(id).to_string());
+                .unwrap_or_else(|_| short_id(id));
             let opts = RemoveContainerOptionsBuilder::new().force(*force).build();
             d.remove_container(id, Some(opts)).await?;
             format!("deleted {name}")

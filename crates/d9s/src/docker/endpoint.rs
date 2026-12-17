@@ -120,8 +120,13 @@ pub struct ContextInfo {
     pub host: String,
     pub description: String,
     pub current: bool,
-    pub supported: bool,
     pub unsupported_reason: Option<String>,
+}
+
+impl ContextInfo {
+    pub fn supported(&self) -> bool {
+        self.unsupported_reason.is_none()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -281,7 +286,8 @@ pub fn resolve_named(input: &ResolveInput, name: &str) -> Result<Endpoint, Resol
     context_endpoint(input, name, Source::ContextFlag)
 }
 
-fn unsupported_reason(host: &str) -> Option<String> {
+/// Why d9s can't use `host` at all, whatever its TLS setup; `None` if the scheme is usable.
+pub(crate) fn unsupported_reason(host: &str) -> Option<String> {
     host.starts_with("ssh://")
         .then(|| "ssh contexts are not supported in this version".to_string())
 }
@@ -299,7 +305,6 @@ pub fn list_contexts(input: &ResolveInput) -> Result<Vec<ContextInfo>, ResolveEr
     let mut out = vec![ContextInfo {
         name: "default".into(),
         unsupported_reason: unsupported_reason(&d.host),
-        supported: unsupported_reason(&d.host).is_none(),
         host: d.host,
         description: "Current DOCKER_HOST based configuration".into(),
         current: current == "default",
@@ -312,12 +317,10 @@ pub fn list_contexts(input: &ResolveInput) -> Result<Vec<ContextInfo>, ResolveEr
             let Some(host) = m.endpoints.get("docker").and_then(|ep| ep.host.clone()) else {
                 continue;
             };
-            let reason = unsupported_reason(&host);
             out.push(ContextInfo {
                 current: current == m.name,
                 description: m.metadata.and_then(|md| md.description).unwrap_or_default(),
-                supported: reason.is_none(),
-                unsupported_reason: reason,
+                unsupported_reason: unsupported_reason(&host),
                 name: m.name,
                 host,
             });
@@ -580,7 +583,7 @@ mod tests {
         let h = home(Some("colima"));
         let all = list_contexts(&input(&h, &[])).unwrap();
         let s = all.iter().find(|c| c.name == "sshbox").unwrap();
-        assert!(!s.supported);
+        assert!(!s.supported());
         assert_eq!(
             s.unsupported_reason.as_deref(),
             Some("ssh contexts are not supported in this version")
