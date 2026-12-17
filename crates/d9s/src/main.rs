@@ -61,6 +61,7 @@ pub struct Session {
     pub docker: bollard::Docker,
     pub cancel: CancellationToken,
     pub logs_cancel: Option<CancellationToken>,
+    pub events_cancel: Option<CancellationToken>,
     /// Updates from this session's watcher only, so nothing from an old engine
     /// arrives after a context switch.
     pub store_rx: mpsc::UnboundedReceiver<StoreUpdate>,
@@ -113,6 +114,7 @@ fn start_session(
         docker,
         cancel,
         logs_cancel: None,
+        events_cancel: None,
         store_rx,
         store_tx,
         stats,
@@ -217,6 +219,24 @@ fn handle_request(
                 ch.msg_tx.clone(),
                 cancel,
             );
+        }
+        Request::StartEvents { generation, id } => {
+            let cancel = s.cancel.child_token();
+            if let Some(old) = s.events_cancel.replace(cancel.clone()) {
+                old.cancel();
+            }
+            docker::events::spawn_container_events(
+                &s.docker,
+                id,
+                generation,
+                ch.msg_tx.clone(),
+                cancel,
+            );
+        }
+        Request::StopEvents => {
+            if let Some(old) = s.events_cancel.take() {
+                old.cancel();
+            }
         }
         Request::StopLogs => {
             if let Some(old) = s.logs_cancel.take() {

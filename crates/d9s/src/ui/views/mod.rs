@@ -129,18 +129,35 @@ pub fn text_lines(app: &App, s: &Screen) -> Option<Vec<Line<'static>>> {
             Style::new().fg(Color::DarkGray),
         ))]
     };
+    // The container's events go under its summary (and stay once it is gone), as in k9s.
+    let events = match (&key, &app.events) {
+        (DetailKey::Container(id), Some(ev)) if !raw && ev.id == *id => {
+            let mut l = vec![Line::default()];
+            l.extend(events::event_lines(&ev.log, crate::ui::app::unix_now()));
+            l
+        }
+        _ => Vec::new(),
+    };
     Some(match app.details.get(&key) {
         None | Some(DetailResult::Loading) => dim("loading…".into()),
-        Some(DetailResult::Gone) => vec![Line::from(Span::styled(
-            format!("{what} no longer exists"),
-            Style::new().fg(Color::Red).bold(),
-        ))],
+        Some(DetailResult::Gone) => {
+            let mut l = vec![Line::from(Span::styled(
+                format!("{what} no longer exists"),
+                Style::new().fg(Color::Red).bold(),
+            ))];
+            l.extend(events);
+            l
+        }
         Some(DetailResult::Failed(e)) => vec![Line::from(Span::styled(
             e.clone(),
             Style::new().fg(Color::Red),
         ))],
         Some(DetailResult::Loaded { raw: json, .. }) if raw => text::json_lines(json),
-        Some(DetailResult::Loaded { summary, .. }) => text::summary_lines(summary),
+        Some(DetailResult::Loaded { summary, .. }) => {
+            let mut l = text::summary_lines(summary);
+            l.extend(events.into_iter().skip(1));
+            l
+        }
     })
 }
 

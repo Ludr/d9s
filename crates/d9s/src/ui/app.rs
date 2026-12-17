@@ -20,6 +20,7 @@ use crate::ui::command::{Command, completions, parse_command};
 use crate::ui::keys;
 use crate::ui::table::{ListRow, filter_rows, render_table};
 pub use crate::ui::views::dialog::{Dialog, DialogAction, DialogOutcome};
+use crate::ui::views::events::{ContainerEvent, EventLog};
 use crate::ui::views::logs::{LogBuffer, LogLine, LogsState};
 use crate::ui::views::output::OutputPanel;
 use crate::ui::views::text::{self, TextState};
@@ -148,6 +149,12 @@ pub enum Request {
         tail: usize,
     },
     StopLogs,
+    /// Stream the events of container `id` for its detail page.
+    StartEvents {
+        generation: u64,
+        id: String,
+    },
+    StopEvents,
     /// Run a Compose CLI command, streaming into `outputs[output]`.
     Compose {
         output: usize,
@@ -171,6 +178,14 @@ pub enum Request {
         endpoint: crate::docker::endpoint::Endpoint,
         work: crate::ui::bulk::Work,
     },
+}
+
+/// The live events of the container detail page that is open.
+#[derive(Debug)]
+pub struct EventsState {
+    pub id: String,
+    pub generation: u64,
+    pub log: EventLog,
 }
 
 pub fn detail_key(s: &Screen) -> Option<DetailKey> {
@@ -274,6 +289,9 @@ pub struct App {
     pub raw_detail: bool,
     pub logs: Option<LogsState>,
     log_generation: u64,
+    /// The event stream of the topmost container detail page on the stack.
+    pub events: Option<EventsState>,
+    events_generation: u64,
     pub compose: ComposeAvail,
     pub remembered: Remembered,
     /// Where remembered projects are saved; `None` disables saving (tests).
@@ -318,6 +336,8 @@ impl App {
             raw_detail: false,
             logs: None,
             log_generation: 0,
+            events: None,
+            events_generation: 0,
             compose: ComposeAvail::Detecting,
             remembered: Remembered::default(),
             remembered_path: None,
@@ -355,8 +375,51 @@ impl App {
             self.open_logs(target.clone());
         }
         self.nav.push(s);
+        self.sync_events();
         self.text = TextState::default();
         self.dirty = true;
+    }
+
+    /// Keep one event stream, for the topmost container detail page on the stack (none if
+    /// there is no such page). Toggling raw JSON keeps the stream; a different container
+    /// restarts it under a new generation, so late events of the old one are ignored.
+    fn sync_events(&mut self) {
+        let want = self.nav.iter().rev().find_map(|s| match detail_key(s) {
+            Some(DetailKey::Container(id)) => Some(id),
+            _ => None,
+        });
+        if want.as_deref() == self.events.as_ref().map(|e| e.id.as_str()) {
+            return;
+        }
+        if self.events.take().is_some() {
+            self.requests.push(Request::StopEvents);
+        }
+        if let Some(id) = want {
+            self.events_generation += 1;
+            self.requests.push(Request::StartEvents {
+                generation: self.events_generation,
+                id: id.clone(),
+            });
+            self.events = Some(EventsState {
+                id,
+                generation: self.events_generation,
+                log: EventLog::default(),
+            });
+        }
+    }
+
+    pub fn on_container_event(&mut self, generation: u64, r: Result<ContainerEvent, String>) {
+        if let Some(st) = self
+            .events
+            .as_mut()
+            .filter(|st| st.generation == generation)
+        {
+            match r {
+                Ok(e) => st.log.push(e),
+                Err(e) => st.log.error = Some(e),
+            }
+            self.dirty = true;
+        }
     }
 
     fn open_logs(&mut self, target: LogTarget) {
@@ -423,6 +486,7 @@ impl App {
             }
             self.nav.pop();
             self.close_logs_if_unused();
+            self.sync_events();
             self.text = TextState::default();
             self.dirty = true;
         }
@@ -666,6 +730,7 @@ impl App {
         }
         self.nav = vec![Screen::List(v)];
         self.close_logs_if_unused();
+        self.sync_events();
         self.details.clear();
         self.text = TextState::default();
         self.dirty = true;
@@ -794,7 +859,7 @@ impl App {
                 }
             }
             AppMsg::Log(g, l) => self.on_log(g, l),
-            AppMsg::ContainerEvent(..) => {}
+            AppMsg::ContainerEvent(g, r) => self.on_container_event(g, r),
             AppMsg::ShellPicked { shell: Err(e), .. } => self.set_status(e, true),
             AppMsg::ShellPicked { shell: Ok(_), .. } => {}
             AppMsg::ComposeDetected(r) => {
@@ -1654,5 +1719,159 @@ mod tests {
             text.contains("colima") && text.contains("unix:///c.sock"),
             "{text}"
         );
+    }
+
+    fn cdetail(id: &str) -> Screen {
+        Screen::ContainerDetail {
+            id: id.into(),
+            raw: false,
+        }
+    }
+
+    fn cev(time: i64, action: &str) -> crate::ui::views::events::ContainerEvent {
+        crate::ui::views::events::ContainerEvent {
+            time,
+            action: action.into(),
+            exit_code: None,
+            signal: None,
+            image: None,
+            old_name: None,
+        }
+    }
+
+    fn start_events(r: &[Request]) -> Vec<(u64, String)> {
+        r.iter()
+            .filter_map(|r| match r {
+                Request::StartEvents { generation, id } => Some((*generation, id.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lines_of(a: &App) -> Vec<String> {
+        crate::ui::views::text_lines(a, a.screen())
+            .unwrap()
+            .iter()
+            .map(|l| l.to_string())
+            .collect()
+    }
+
+    fn loaded(a: &mut App, id: &str) {
+        let mut summary = crate::ui::views::container_detail::Summary::default();
+        summary.section("General", vec![("name".into(), "web".into())]);
+        a.on_msg(AppMsg::Detail(
+            DetailKey::Container(id.into()),
+            DetailResult::Loaded {
+                summary,
+                raw: "{}".into(),
+            },
+        ));
+    }
+
+    #[test]
+    fn opening_container_detail_starts_events() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        assert_eq!(start_events(&a.take_requests()), [(1, "c1".to_string())]);
+        assert_eq!(a.events.as_ref().unwrap().id, "c1");
+    }
+
+    #[test]
+    fn raw_toggle_keeps_stream() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        a.take_requests();
+        a.handle_key(key('y'));
+        let r = a.take_requests();
+        assert!(start_events(&r).is_empty(), "{r:?}");
+        assert!(!r.contains(&Request::StopEvents), "{r:?}");
+        assert!(a.events.is_some());
+    }
+
+    #[test]
+    fn pop_stops_events() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        a.take_requests();
+        a.pop();
+        assert!(a.events.is_none());
+        assert!(a.take_requests().contains(&Request::StopEvents));
+    }
+
+    #[test]
+    fn goto_stops_events() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        a.take_requests();
+        a.goto(ViewKind::Images);
+        assert!(a.events.is_none());
+        assert!(a.take_requests().contains(&Request::StopEvents));
+    }
+
+    #[test]
+    fn stale_generation_ignored() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        a.push(cdetail("c2"));
+        let r = a.take_requests();
+        assert_eq!(
+            start_events(&r),
+            [(1, "c1".to_string()), (2, "c2".to_string())]
+        );
+        assert!(r.contains(&Request::StopEvents));
+        a.on_msg(AppMsg::ContainerEvent(1, Ok(cev(1, "start"))));
+        assert!(a.events.as_ref().unwrap().log.events().is_empty());
+        a.on_msg(AppMsg::ContainerEvent(2, Ok(cev(1, "start"))));
+        assert_eq!(a.events.as_ref().unwrap().log.events().len(), 1);
+    }
+
+    #[test]
+    fn pop_back_to_other_container_restarts_its_events() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        a.push(cdetail("c2"));
+        a.take_requests();
+        a.pop();
+        assert_eq!(start_events(&a.take_requests()), [(3, "c1".to_string())]);
+        assert_eq!(a.events.as_ref().unwrap().id, "c1");
+    }
+
+    #[test]
+    fn destroy_keeps_events() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        a.on_msg(AppMsg::ContainerEvent(1, Ok(cev(1, "die"))));
+        a.on_msg(AppMsg::ContainerEvent(1, Ok(cev(2, "destroy"))));
+        a.on_msg(AppMsg::Detail(
+            DetailKey::Container("c1".into()),
+            DetailResult::Gone,
+        ));
+        let t = lines_of(&a);
+        assert!(t.iter().any(|l| l.contains("no longer exists")), "{t:?}");
+        assert!(t.iter().any(|l| l.contains("destroy")), "{t:?}");
+    }
+
+    #[test]
+    fn stream_error_shown() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        loaded(&mut a, "c1");
+        a.on_msg(AppMsg::ContainerEvent(1, Err("boom".into())));
+        assert!(lines_of(&a).contains(&"Events: <error: boom>".to_string()));
+    }
+
+    #[test]
+    fn summary_ends_with_events_none() {
+        let mut a = app();
+        a.push(cdetail("c1"));
+        loaded(&mut a, "c1");
+        let t = lines_of(&a);
+        assert_eq!(
+            t.iter().rev().find(|l| !l.is_empty()).map(String::as_str),
+            Some("Events: <none>"),
+            "{t:?}"
+        );
+        a.handle_key(key('y'));
+        assert!(!lines_of(&a).iter().any(|l| l.contains("Events:")));
     }
 }

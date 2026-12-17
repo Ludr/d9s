@@ -1,7 +1,5 @@
 //! The `Events:` section of the container summary: raw events from the Docker daemon, merged
 //! into kubectl-style rows (`Type  Reason  Age  From  Message`).
-// Wired into the detail page in a later commit; remove this then.
-#![allow(dead_code)]
 
 use std::collections::VecDeque;
 

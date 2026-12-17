@@ -1,6 +1,4 @@
 //! Streams one container's events: what the daemon still holds in memory, then live ones.
-// Wired into the detail page in a later commit; remove this then.
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 

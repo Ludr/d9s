@@ -293,9 +293,13 @@ mod tests {
         a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(
             a.take_requests(),
-            [crate::ui::app::Request::Inspect(DetailKey::Container(
-                "abc".into()
-            ))]
+            [
+                crate::ui::app::Request::Inspect(DetailKey::Container("abc".into())),
+                crate::ui::app::Request::StartEvents {
+                    generation: 1,
+                    id: "abc".into()
+                }
+            ]
         );
     }
 
