@@ -98,13 +98,19 @@ pub fn rows(events: &VecDeque<ContainerEvent>) -> Vec<EventRow> {
                 let (message, warning) = match a {
                     "kill" => {
                         let sig = e.signal.clone().unwrap_or_default();
-                        let after_term = sig == "9" && last_kill.as_deref() == Some("15");
-                        last_kill = Some(sig.clone());
+                        // A SIGKILL right after another signal: the container ignored its stop
+                        // signal (SIGTERM, or the image's STOPSIGNAL) until the timeout.
+                        let ignored = last_kill.take().filter(|s| s != "9" && sig == "9");
                         let mut m = describe_signal(&sig);
-                        if after_term {
-                            m.push_str(": still running after SIGTERM");
+                        if let Some(prev) = &ignored {
+                            let name = prev.parse().ok().and_then(signal_name);
+                            m.push_str(&format!(
+                                ": still running after {}",
+                                name.map_or_else(|| format!("signal {prev}"), String::from)
+                            ));
                         }
-                        (m, after_term)
+                        last_kill = Some(sig);
+                        (m, ignored.is_some())
                     }
                     "die" => {
                         let code = e.exit_code.unwrap_or_default();
@@ -165,15 +171,18 @@ pub fn rows(events: &VecDeque<ContainerEvent>) -> Vec<EventRow> {
 /// The section as text lines, laid out like `kubectl describe`.
 pub fn event_lines(log: &EventLog, now: i64) -> Vec<Line<'static>> {
     let title = Style::new().fg(Color::Cyan).bold();
-    if let Some(e) = &log.error {
-        return vec![Line::from(Span::styled(
-            format!("Events: <error: {e}>"),
-            title,
-        ))];
-    }
+    // Rows received before the stream stopped stay; one line says it is no longer live.
+    let stopped = log.error.as_ref().map(|e| {
+        Line::from(Span::styled(
+            format!("  (event stream stopped: {e}; reopen the page to resume)"),
+            Style::new().fg(Color::Red),
+        ))
+    });
     let rows = rows(log.events());
     if rows.is_empty() {
-        return vec![Line::from(Span::styled("Events: <none>", title))];
+        let mut out = vec![Line::from(Span::styled("Events: <none>", title))];
+        out.extend(stopped);
+        return out;
     }
     let mut table: Vec<(bool, [String; 5])> = vec![
         (
@@ -223,6 +232,7 @@ pub fn event_lines(log: &EventLog, now: i64) -> Vec<Line<'static>> {
         };
         out.push(Line::from(Span::styled(text.trim_end().to_string(), style)));
     }
+    out.extend(stopped);
     out
 }
 
@@ -454,7 +464,48 @@ mod tests {
             error: Some("boom".into()),
             ..Default::default()
         };
-        assert_eq!(text(&event_lines(&l, 0)), ["Events: <error: boom>"]);
+        assert_eq!(
+            text(&event_lines(&l, 0)),
+            [
+                "Events: <none>",
+                "  (event stream stopped: boom; reopen the page to resume)"
+            ]
+        );
+    }
+
+    #[test]
+    fn stream_end_keeps_rows_and_says_stopped() {
+        let mut l = log(vec![ev(1, "oom"), ev(1, "die").exit(137)]);
+        l.error = Some("event stream ended".into());
+        let t = text(&event_lines(&l, 5));
+        assert!(t.iter().any(|l| l.contains("oom")), "{t:?}");
+        assert!(t.iter().any(|l| l.contains("die")), "{t:?}");
+        assert_eq!(
+            t.last().unwrap(),
+            "  (event stream stopped: event stream ended; reopen the page to resume)"
+        );
+    }
+
+    #[test]
+    fn stop_timeout_with_other_stop_signal_is_warning() {
+        assert_eq!(
+            summary(vec![
+                ev(1, "kill").signal("3"),
+                ev(4, "kill").signal("9"),
+                ev(4, "stop"),
+                ev(4, "die").exit(137)
+            ]),
+            [
+                row(false, "kill", "signal 3 (SIGQUIT)"),
+                row(
+                    true,
+                    "kill",
+                    "signal 9 (SIGKILL): still running after SIGQUIT"
+                ),
+                row(false, "stop", ""),
+                row(false, "die", "exit code 137 (SIGKILL)"),
+            ]
+        );
     }
 
     #[test]

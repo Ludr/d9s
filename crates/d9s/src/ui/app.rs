@@ -1857,7 +1857,11 @@ mod tests {
         a.push(cdetail("c1"));
         loaded(&mut a, "c1");
         a.on_msg(AppMsg::ContainerEvent(1, Err("boom".into())));
-        assert!(lines_of(&a).contains(&"Events: <error: boom>".to_string()));
+        let t = lines_of(&a);
+        assert!(
+            t.iter().any(|l| l.contains("event stream stopped: boom")),
+            "{t:?}"
+        );
     }
 
     #[test]

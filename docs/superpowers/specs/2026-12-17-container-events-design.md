@@ -61,17 +61,19 @@ without leaving d9s, the way k9s shows `Events:` at the bottom of a pod's descri
 - **From:** `healthcheck` for `health_status`, `docker` otherwise.
 - **Message:**
   - `die`: `exit code N`, plus ` (SIGNAME)` when N > 128 and N − 128 is a known signal.
-  - `kill`: `signal N (SIGNAME)`; a 9 following a 15 adds `: still running after SIGTERM`.
+  - `kill`: `signal N (SIGNAME)`; a 9 following another signal (SIGTERM or the image's
+    STOPSIGNAL) adds `: still running after <that signal>`.
   - `create`: `image <image>`.
   - `rename`: `from <oldName>`.
   - Others: empty.
 - **Type `Warning`:**
   - `oom`.
   - `health_status: unhealthy`.
-  - A `kill` 9 that follows a `kill` 15.
+  - A `kill` 9 that follows a `kill` with any other signal.
   - A `die` whose exit code is neither 0 nor 128 + the signal of the last `kill` before it.
   - Everything else is `Normal`.
-- **Errors:** a failed stream shows `Events: <error: …>`; the rest of the page is unaffected.
+- **Stream stopped** (error, or the daemon closed it): rows received so far stay, followed by
+  `(event stream stopped: …; reopen the page to resume)`. The rest of the page is unaffected.
 - **Empty:** `Events: <none>` (kubectl's wording).
 
 ## Left to the builder

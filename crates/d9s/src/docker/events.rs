@@ -28,6 +28,18 @@ pub fn from_message(m: EventMessage) -> Option<ContainerEvent> {
     })
 }
 
+/// What to send for one stream item: an event, an error (also when the stream ends, so the
+/// page can say it is no longer live), or nothing for a non-container event.
+fn stream_item(
+    item: Option<Result<EventMessage, bollard::errors::Error>>,
+) -> Option<Result<ContainerEvent, String>> {
+    match item {
+        Some(Ok(m)) => from_message(m).map(Ok),
+        Some(Err(e)) => Some(Err(e.to_string())),
+        None => Some(Err("event stream ended".into())),
+    }
+}
+
 /// Send `AppMsg::ContainerEvent(generation, _)` for each event of container `id` until `cancel`.
 ///
 /// `since=0` without `until` makes the daemon replay its in-memory buffer (its last 256 events
@@ -55,13 +67,8 @@ pub fn spawn_container_events(
                 _ = cancel.cancelled() => return,
                 i = stream.next() => i,
             };
-            let msg = match item {
-                Some(Ok(m)) => match from_message(m) {
-                    Some(e) => Ok(e),
-                    None => continue,
-                },
-                Some(Err(e)) => Err(e.to_string()),
-                None => return,
+            let Some(msg) = stream_item(item) else {
+                continue;
             };
             let failed = msg.is_err();
             if tx.send(AppMsg::ContainerEvent(generation, msg)).is_err() || failed {
@@ -125,6 +132,14 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(r.old_name.as_deref(), Some("/a"));
+    }
+
+    #[test]
+    fn stream_end_is_reported() {
+        assert_eq!(
+            stream_item(None),
+            Some(Err("event stream ended".to_string()))
+        );
     }
 
     #[test]
