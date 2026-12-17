@@ -240,7 +240,12 @@ mod tests {
             "BETA=3".into(),
         ]);
         let s = summarize(&insp);
-        let env = &s.sections.iter().find(|(t, _)| t == "Environment").unwrap().1;
+        let env = &s
+            .sections
+            .iter()
+            .find(|(t, _)| t == "Environment")
+            .unwrap()
+            .1;
         let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["ALPHA", "BETA", "MID", "ZED"]);
         assert_eq!(get(&s, "Environment", "ALPHA"), Some("2"));
