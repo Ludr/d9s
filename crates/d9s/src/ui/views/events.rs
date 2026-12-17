@@ -78,12 +78,14 @@ fn describe_signal(s: &str) -> String {
     }
 }
 
-/// Events in order, merged by (type, reason, from, message) and sorted oldest-last-seen first.
+/// Events in order, merged by (type, reason, from, message) and ordered by each row's latest
+/// event (event order, not seconds, so same-second rows keep the order they happened in).
 /// A `die` is a Warning unless its exit code is 0 or 128 + the signal of the `kill` before it.
 pub fn rows(events: &VecDeque<ContainerEvent>) -> Vec<EventRow> {
-    let mut out: Vec<EventRow> = Vec::new();
+    // Each row with the position of its latest event.
+    let mut out: Vec<(EventRow, usize)> = Vec::new();
     let mut last_kill: Option<String> = None;
-    for e in events {
+    for (i, e) in events.iter().enumerate() {
         let (reason, from, message, warning) = match e.action.split_once(": ") {
             Some(("health_status", status)) => (
                 "health_status".to_string(),
@@ -134,26 +136,30 @@ pub fn rows(events: &VecDeque<ContainerEvent>) -> Vec<EventRow> {
                 (a.to_string(), "docker", message, warning)
             }
         };
-        match out.iter_mut().find(|r| {
+        match out.iter_mut().find(|(r, _)| {
             r.warning == warning && r.reason == reason && r.from == from && r.message == message
         }) {
-            Some(r) => {
+            Some((r, last_i)) => {
                 r.count += 1;
                 r.last = e.time;
+                *last_i = i;
             }
-            None => out.push(EventRow {
-                warning,
-                reason,
-                from,
-                message,
-                count: 1,
-                first: e.time,
-                last: e.time,
-            }),
+            None => out.push((
+                EventRow {
+                    warning,
+                    reason,
+                    from,
+                    message,
+                    count: 1,
+                    first: e.time,
+                    last: e.time,
+                },
+                i,
+            )),
         }
     }
-    out.sort_by_key(|r| r.last);
-    out
+    out.sort_by_key(|(_, i)| *i);
+    out.into_iter().map(|(r, _)| r).collect()
 }
 
 /// The section as text lines, laid out like `kubectl describe`.
@@ -410,6 +416,20 @@ mod tests {
             .map(|r| (r.reason.as_str(), r.count, r.first, r.last))
             .collect();
         assert_eq!(got, [("start", 2, 10, 30), ("die", 2, 20, 40)]);
+    }
+
+    #[test]
+    fn same_second_rows_follow_event_order() {
+        let r = rows(
+            log(vec![
+                ev(5, "die").exit(0),
+                ev(9, "kill").signal("9"),
+                ev(9, "die").exit(0),
+            ])
+            .events(),
+        );
+        let got: Vec<_> = r.iter().map(|r| (r.reason.as_str(), r.count)).collect();
+        assert_eq!(got, [("kill", 1), ("die", 2)]);
     }
 
     #[test]
