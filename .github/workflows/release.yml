@@ -48,7 +48,7 @@ jobs:
           tar -czf "$name" -C "$stage" d9s README.md LICENSE-MIT LICENSE-APACHE
           sha256sum "$name" > "$name.sha256"
           echo "ARCHIVE=$name" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: |
@@ -61,11 +61,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
