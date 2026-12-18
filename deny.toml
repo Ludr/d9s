@@ -1,0 +1,5 @@
+# cargo-deny config. CI runs only `cargo deny check advisories`.
+
+[advisories]
+# A yanked crate in Cargo.lock fails the check instead of only warning.
+yanked = "deny"
