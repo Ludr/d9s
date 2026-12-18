@@ -27,6 +27,8 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1 # pinned: unpinned it installs the newest Zig
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
@@ -71,7 +73,7 @@ jobs:
           generate_release_notes: true
 
   publish:
-    # Off until the first release has been published by hand and Trusted Publishing is set up.
+    # Publishes through crates.io Trusted Publishing; set the PUBLISH_ENABLED repo variable to 'false' to skip.
     if: vars.PUBLISH_ENABLED == 'true'
     needs: release
     runs-on: ubuntu-latest
