@@ -121,4 +121,122 @@ else
     fail "on-PATH install: $out"
 fi
 
+# fake_sudo: a bin dir with a `sudo` that logs each call to $WORK/sudo.log and runs the
+# command as us. To stand in for root it first makes $FAKE_SUDO_GRANT writable.
+# `sh -c` lookups run with PATH=$FAKE_SUDO_PATH, to mimic sudo's secure_path.
+fake_sudo() {
+    dir="$WORK/shim-sudo"
+    mkdir -p "$dir"
+    cat > "$dir/sudo" <<'SHIM'
+#!/bin/sh
+echo "$*" >> "$WORK/sudo.log"
+[ "${1:-}" = -v ] && exit 0
+[ "${1:-}" = -n ] && shift
+[ -n "${FAKE_SUDO_GRANT:-}" ] && chmod u+w "$FAKE_SUDO_GRANT"
+if [ "${1:-}" = sh ] && [ -n "${FAKE_SUDO_PATH:-}" ]; then
+    PATH="$FAKE_SUDO_PATH" exec "$@"
+fi
+exec "$@"
+SHIM
+    chmod +x "$dir/sudo"
+    echo "$dir"
+}
+export WORK
+
+# locked_dir <name>: an existing directory we cannot write to.
+locked_dir() {
+    mkdir -p "$WORK/$1"
+    chmod 555 "$WORK/$1"
+    echo "$WORK/$1"
+}
+
+# 7. default install dir is /usr/local/bin (download of a missing release fails first,
+#    so nothing is written there)
+if out=$(PATH="$(fake_uname Linux x86_64):$PATH" D9S_VERSION=v9.9.9 \
+    D9S_DOWNLOAD_BASE="file://$WORK/releases" sh "$INSTALL" 2>&1); then
+    fail "missing release exited 0: $out"
+else
+    case "$out" in
+        *"/usr/local/bin"*) fail "touched /usr/local/bin before the download: $out" ;;
+        *"download failed"*) pass "download runs before anything is installed" ;;
+        *) fail "missing release message: $out" ;;
+    esac
+fi
+# shellcheck disable=SC2016 # matching the literal source line
+if grep -q 'dir="${D9S_INSTALL_DIR:-/usr/local/bin}"' "$INSTALL"; then
+    pass "defaults to /usr/local/bin"
+else
+    fail "default install dir is not /usr/local/bin"
+fi
+
+# 8. writable dir: sudo is never called
+rm -f "$WORK/sudo.log"
+SUDO_SHIM=$(fake_sudo)
+if out=$(run_install "$SUDO_SHIM:$(fake_uname Linux x86_64)" "$WORK/bin8"); then
+    if [ -x "$WORK/bin8/d9s" ] && [ ! -e "$WORK/sudo.log" ]; then
+        pass "writable dir installs without sudo"
+    else
+        fail "writable dir: sudo used or nothing installed: $out"
+    fi
+else
+    fail "writable dir install: $out"
+fi
+
+# 9. locked dir: sudo -v first, then the copy through sudo
+rm -f "$WORK/sudo.log"
+locked=$(locked_dir bin9)
+if out=$(FAKE_SUDO_GRANT="$locked" run_install "$SUDO_SHIM:$(fake_uname Linux x86_64)" "$locked"); then
+    if [ -x "$locked/d9s" ] && [ "$(head -n 1 "$WORK/sudo.log")" = "-v" ] &&
+        grep -q "^cp " "$WORK/sudo.log"; then
+        pass "locked dir installs through sudo after sudo -v"
+    else
+        fail "locked dir via sudo: $out / $(cat "$WORK/sudo.log" 2>/dev/null)"
+    fi
+    case "$out" in *"needs root"*) pass "says why sudo is needed" ;; *) fail "no sudo reason: $out" ;; esac
+else
+    fail "locked dir install: $out"
+fi
+
+# 10. sudo's secure_path lacks the dir: warn with the full path
+rm -f "$WORK/sudo.log"
+locked=$(locked_dir bin10)
+if out=$(FAKE_SUDO_GRANT="$locked" FAKE_SUDO_PATH="/usr/bin:/bin" \
+    run_install "$SUDO_SHIM:$(fake_uname Linux x86_64)" "$locked"); then
+    case "$out" in
+        *"sudo does not search $locked; run it as: sudo $locked/d9s"*) pass "warns when sudo cannot find d9s" ;;
+        *) fail "no secure_path warning: $out" ;;
+    esac
+else
+    fail "secure_path install: $out"
+fi
+
+# 11. D9S_NO_SUDO=1 with a locked dir: fails, nothing installed, no sudo call
+rm -f "$WORK/sudo.log"
+locked=$(locked_dir bin11)
+if out=$(D9S_NO_SUDO=1 run_install "$SUDO_SHIM:$(fake_uname Linux x86_64)" "$locked"); then
+    fail "D9S_NO_SUDO exited 0: $out"
+else
+    if [ ! -e "$locked/d9s" ] && [ ! -e "$WORK/sudo.log" ]; then
+        case "$out" in
+            *"D9S_INSTALL_DIR"*) pass "D9S_NO_SUDO fails without sudo and names D9S_INSTALL_DIR" ;;
+            *) fail "D9S_NO_SUDO message: $out" ;;
+        esac
+    else
+        fail "D9S_NO_SUDO installed or called sudo"
+    fi
+fi
+
+# 12. an older d9s earlier on PATH: warn that it hides the new install
+mkdir -p "$WORK/old" "$WORK/new"
+printf '#!/bin/sh\n' > "$WORK/old/d9s" && chmod +x "$WORK/old/d9s"
+if out=$(PATH="$WORK/old:$WORK/new:$PATH" run_install "$(fake_uname Linux x86_64)" "$WORK/new"); then
+    case "$out" in
+        *"$WORK/old/d9s comes first on your PATH"*) pass "warns about an older d9s earlier on PATH" ;;
+        *) fail "no shadow warning: $out" ;;
+    esac
+else
+    fail "shadow install: $out"
+fi
+
+chmod -R u+w "$WORK"
 exit $FAILED

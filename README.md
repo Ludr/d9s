@@ -26,9 +26,15 @@ cargo install d9s
 curl -fsSL https://raw.githubusercontent.com/Ludr/d9s/main/install.sh | sh
 ```
 
-The script installs to `~/.local/bin` and verifies the SHA-256 checksum. You can set
-`D9S_VERSION=v0.1.7` to pin a version and `D9S_INSTALL_DIR=/usr/local/bin` to choose the
-location. On other systems it prints the `cargo install` command instead.
+The script verifies the SHA-256 checksum and installs to `/usr/local/bin`, so both root and
+`sudo d9s` find it. It downloads as you and uses `sudo` only for the final copy, which may ask
+for your password; piping it into `sudo sh` or running it as root works too. If `sudo` would
+not find d9s (older RHEL/CentOS leave `/usr/local/bin` out of sudo's path), it tells you to
+run `sudo /usr/local/bin/d9s` instead.
+
+You can set `D9S_VERSION=v0.1.7` to pin a version, `D9S_INSTALL_DIR=$HOME/.local/bin` for an
+install just for you without sudo, and `D9S_NO_SUDO=1` to never run sudo. On other systems it
+prints the `cargo install` command instead.
 
 ## Uninstall
 
@@ -36,7 +42,7 @@ Remove the binary the way you installed it:
 
 ```sh
 cargo uninstall d9s               # installed with cargo install
-rm ~/.local/bin/d9s               # installed with install.sh (or $D9S_INSTALL_DIR/d9s)
+sudo rm /usr/local/bin/d9s        # installed with install.sh (or $D9S_INSTALL_DIR/d9s)
 ```
 
 d9s never changes your Docker configuration, so nothing else needs undoing. To also remove its
