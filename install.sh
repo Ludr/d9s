@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Ludr/d9s/main/install.sh | sh
 #
 # Environment:
-#   D9S_VERSION        release tag to install, e.g. v0.1.7 (default: latest)
+#   D9S_VERSION        release tag to install, e.g. v0.1.8 (default: latest)
 #   D9S_INSTALL_DIR    where to put the binary (default: /usr/local/bin, which root and
 #                      `sudo d9s` both find; e.g. $HOME/.local/bin for a user-only install)
 #   D9S_NO_SUDO        set to 1 to never run sudo; fails if D9S_INSTALL_DIR is not writable

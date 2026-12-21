@@ -32,7 +32,7 @@ for your password; piping it into `sudo sh` or running it as root works too. If 
 not find d9s (older RHEL/CentOS leave `/usr/local/bin` out of sudo's path), it tells you to
 run `sudo /usr/local/bin/d9s` instead.
 
-You can set `D9S_VERSION=v0.1.7` to pin a version, `D9S_INSTALL_DIR=$HOME/.local/bin` for an
+You can set `D9S_VERSION=v0.1.8` to pin a version, `D9S_INSTALL_DIR=$HOME/.local/bin` for an
 install just for you without sudo, and `D9S_NO_SUDO=1` to never run sudo. On other systems it
 prints the `cargo install` command instead.
 
