@@ -18,9 +18,35 @@ set -eu
 
 REPO="Ludr/d9s"
 
+# Colour only on a terminal, and never with NO_COLOR (https://no-color.org).
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    bold=$(printf '\033[1m') dim=$(printf '\033[2m') green=$(printf '\033[32m')
+    yellow=$(printf '\033[33m') red=$(printf '\033[31m') reset=$(printf '\033[0m')
+else
+    bold="" dim="" green="" yellow="" red="" reset=""
+fi
+
+# step <label> <text>: one aligned progress line.
+step() { printf '  %s%-9s%s %s\n' "$dim" "$1" "$reset" "$2"; }
+
+# warn <line> [more lines]: a warning; later lines (usually the fix) are indented under it.
+warn() {
+    printf '\n%swarning:%s %s\n' "$yellow" "$reset" "$1"
+    shift
+    for line in "$@"; do printf '         %s\n' "$line"; done
+}
+
 err() {
-    echo "d9s install: $*" >&2
+    printf '%serror:%s %s\n' "$red" "$reset" "$*" >&2
     exit 1
+}
+
+# pretty <path>: the path with $HOME shown as ~.
+pretty() {
+    case "$1" in
+        "${HOME:-/nonexistent}"/*) printf '~%s' "${1#"$HOME"}" ;;
+        *) printf '%s' "$1" ;;
+    esac
 }
 
 os=$(uname -s)
@@ -57,13 +83,16 @@ fi
 base="${D9S_DOWNLOAD_BASE:-https://github.com/$REPO/releases/download}"
 name="d9s-$tag-$target.tar.gz"
 dir="${D9S_INSTALL_DIR:-/usr/local/bin}"
+bin="$dir/d9s"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-echo "downloading d9s $tag ($target)"
+printf '%sInstalling d9s %s%s %s(%s)%s\n\n' "$bold" "$tag" "$reset" "$dim" "$target" "$reset"
+
 fetch "$base/$tag/$name" >"$tmp/$name" || err "download failed: $base/$tag/$name"
 fetch "$base/$tag/$name.sha256" >"$tmp/$name.sha256" || err "download failed: $base/$tag/$name.sha256"
+step download "$name"
 
 if command -v sha256sum >/dev/null 2>&1; then
     check="sha256sum -c"
@@ -73,6 +102,7 @@ else
     err "need sha256sum or shasum to verify the download"
 fi
 (cd "$tmp" && $check "$name.sha256" >/dev/null 2>&1) || err "checksum mismatch for $name; nothing installed"
+step verify "SHA-256 checksum matches"
 
 tar -xzf "$tmp/$name" -C "$tmp" d9s || err "could not unpack $name"
 
@@ -88,29 +118,39 @@ writable() {
 as=""
 if ! writable "$dir"; then
     if [ "${D9S_NO_SUDO:-}" = 1 ]; then
-        err "cannot write to $dir and D9S_NO_SUDO=1; set D9S_INSTALL_DIR=\$HOME/.local/bin or run as root"
+        err "cannot write to $(pretty "$dir") and D9S_NO_SUDO=1; set D9S_INSTALL_DIR=\$HOME/.local/bin or run as root"
     fi
     command -v sudo >/dev/null 2>&1 ||
-        err "cannot write to $dir and sudo is not installed; run as root or set D9S_INSTALL_DIR=\$HOME/.local/bin"
-    echo "installing to $dir needs root; sudo may ask for your password"
+        err "cannot write to $(pretty "$dir") and sudo is not installed; run as root or set D9S_INSTALL_DIR=\$HOME/.local/bin"
+    step sudo "$(pretty "$dir") needs root; sudo may ask for your password"
     sudo -v || err "sudo failed; nothing installed (or set D9S_INSTALL_DIR=\$HOME/.local/bin)"
     as="sudo"
 fi
 
-$as mkdir -p "$dir" || err "could not create $dir"
-$as cp "$tmp/d9s" "$dir/d9s.tmp.$$" || err "could not copy d9s to $dir"
-$as chmod 755 "$dir/d9s.tmp.$$"
-$as mv -f "$dir/d9s.tmp.$$" "$dir/d9s"
-echo "installed d9s $tag to $dir/d9s"
+$as mkdir -p "$dir" || err "could not create $(pretty "$dir")"
+$as cp "$tmp/d9s" "$bin.tmp.$$" || err "could not copy d9s to $(pretty "$dir")"
+$as chmod 755 "$bin.tmp.$$"
+$as mv -f "$bin.tmp.$$" "$bin"
+step install "$(pretty "$bin")${as:+ (with sudo)}"
+
+printf '\n%s✓ Installed d9s %s%s\n' "$green" "$tag" "$reset"
 
 case ":$PATH:" in
     *":$dir:"*)
         found=$(command -v d9s 2>/dev/null || true)
-        if [ -n "$found" ] && [ "$found" != "$dir/d9s" ]; then
-            echo "warning: $found comes first on your PATH and hides the new install; remove it: rm $found"
+        if [ -n "$found" ] && [ "$found" != "$bin" ]; then
+            warn "$(pretty "$found") comes first on your PATH and hides the new install." \
+                "Remove it with:" "    rm $(pretty "$found")"
         fi
         ;;
-    *) echo "warning: $dir is not on your PATH; add it, e.g. export PATH=\"$dir:\$PATH\"" ;;
+    *)
+        case "$dir" in
+            "${HOME:-/nonexistent}"/*) path_dir="\$HOME${dir#"$HOME"}" ;;
+            *) path_dir="$dir" ;;
+        esac
+        warn "$(pretty "$dir") is not on your PATH." \
+            "Add it to your shell profile:" "    export PATH=\"$path_dir:\$PATH\""
+        ;;
 esac
 
 # sudo searches its own secure_path, not yours (older RHEL/CentOS leave out /usr/local/bin).
@@ -118,8 +158,11 @@ esac
 if [ -n "$as" ] && sudo -n true 2>/dev/null; then
     via_sudo=$(sudo -n sh -c 'command -v d9s' 2>/dev/null || true)
     if [ -z "$via_sudo" ]; then
-        echo "warning: sudo does not search $dir; run it as: sudo $dir/d9s"
-    elif [ "$via_sudo" != "$dir/d9s" ]; then
-        echo "warning: sudo d9s runs $via_sudo, not the new install; remove it or run: sudo $dir/d9s"
+        warn "sudo does not search $(pretty "$dir"), so 'sudo d9s' will not find it." \
+            "Run it as:" "    sudo $(pretty "$bin")"
+    elif [ "$via_sudo" != "$bin" ]; then
+        warn "'sudo d9s' runs $(pretty "$via_sudo"), not the new install." \
+            "Remove it with:" "    sudo rm $(pretty "$via_sudo")" \
+            "or run the new one directly:" "    sudo $(pretty "$bin")"
     fi
 fi

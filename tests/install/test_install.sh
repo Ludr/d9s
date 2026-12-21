@@ -203,7 +203,7 @@ locked=$(locked_dir bin10)
 if out=$(FAKE_SUDO_GRANT="$locked" FAKE_SUDO_PATH="/usr/bin:/bin" \
     run_install "$SUDO_SHIM:$(fake_uname Linux x86_64)" "$locked"); then
     case "$out" in
-        *"sudo does not search $locked; run it as: sudo $locked/d9s"*) pass "warns when sudo cannot find d9s" ;;
+        *"sudo does not search $locked"*"Run it as:"*"sudo $locked/d9s"*) pass "warns when sudo cannot find d9s" ;;
         *) fail "no secure_path warning: $out" ;;
     esac
 else
